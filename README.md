@@ -141,6 +141,16 @@ Run `bp.sh` without arguments for the full list.
   anything can react. Lower *Failed boots before a rescue* for a faster reaction.
 - Changes made directly to the system partition, outside of modules, are not undone.
 
+## Tests
+
+Off-device tests for the module scripts (run from the repo folder):
+
+```
+BP_TEST_SH=mksh sh tests/run.sh
+```
+
+They need mksh (or bash); dash cannot run the module scripts.
+
 ## Credits
 
 The idea of counting failed boots comes from

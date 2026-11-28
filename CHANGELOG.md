@@ -1,4 +1,4 @@
-## Unreleased
+## v1.6
 
 - When a file cannot be written (a full /data), Never disable, set-conf and trust-now report
   it and keep the allow list, the config and the trusted setup as they were; before, an allow
@@ -20,8 +20,8 @@
 - With a rescue waiting for Restore, a SystemUI that is down is no longer failed at once
   ("SystemUI not running for <years>s"): it gets the normal 30 seconds
 - bp.sh works when started by its bare name from the module folder
+- A reboot started with adb reboot is no longer logged as "SystemUI is not running", and a slow shutdown can no longer be taken for a SystemUI failure
 - Help and README: a rescue waiting for Restore is not undone by uninstalling; restore first
-- tests/run.sh: off-device tests for the module scripts (`sh tests/run.sh`)
 
 ## v1.5
 
