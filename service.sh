@@ -16,7 +16,9 @@ monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)
 trust_min=$(conf_num TRUST_MINUTES 10 1 120)
 volkey=$(conf_num VOLKEY_RESCUE 1 0 1)
 
-shutting_down() { [ -n "$(getprop sys.shutdown.requested)" ]; }
+# sys.shutdown.requested is set by a reboot from the power menu; a reboot that goes
+# straight to init (adb reboot, setprop sys.powerctl) only sets sys.powerctl
+shutting_down() { [ -n "$(getprop sys.shutdown.requested)" ] || [ -n "$(getprop sys.powerctl)" ]; }
 
 failure() {
   bp_log "FAILURE: $1"
@@ -201,6 +203,8 @@ while :; do
       fi
       pid_last=$pid
     else
+      # SystemUI stops early in a shutdown: not a failure, just exit
+      shutting_down && exit 0
       if [ "$down_since" = 0 ]; then
         down_since=$t
         bp_log "SystemUI is not running"

@@ -65,6 +65,7 @@ case "$1" in
     echo "$n" > "$STUB_R/shutdown.n"
     [ "$n" -gt "${STUB_SHUTDOWN_AFTER:-0}" ] && echo 1
     ;;
+  sys.powerctl) cat "$STUB_R/powerctl" 2>/dev/null ;;
 esac
 exit 0
 EOF
@@ -343,6 +344,23 @@ EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
 check "service: SystemUI down after the trust check gets its 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
+
+setup svc-sysui-shutdown
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# SystemUI runs at first, then stops because of a reboot that only sets sys.powerctl
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then echo reboot > "$STUB_R/powerctl"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service: SystemUI stopped by a reboot is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI stopped by a reboot is no failure" not has "$DATA/bp.log" "FAILURE"
+check "service: SystemUI stopped by a reboot: no reboot by the module" not rebooted
 
 setup svc-sysui-ignore-epoch
 conf SYSTEMUI_MONITOR 1
