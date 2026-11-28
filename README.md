@@ -96,7 +96,8 @@ The module card in the root manager also shows the state at a glance:
 ## Files
 
 Everything lives in one folder, `/data/adb/bootloop-protector`, and survives module updates.
-Uninstalling the module removes it.
+Uninstalling the module removes it. A rescue waiting for Restore is not undone by the
+uninstall: tap Restore first, or the rescued modules and scripts stay off.
 
 | File | Content |
 |---|---|

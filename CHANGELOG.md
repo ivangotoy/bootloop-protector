@@ -1,7 +1,5 @@
 ## Unreleased
 
-- Uninstalling switches back on the modules and scripts a rescue had switched off before it
-  removes the data folder; before, they stayed switched off after the module was gone
 - When a file cannot be written (a full /data), Never disable, set-conf and trust-now report
   it and keep the allow list, the config and the trusted setup as they were; before, an allow
   list or the trusted setup could be emptied and the change shown as done. module.prop is kept
@@ -21,7 +19,8 @@
 - Enable all reports how many modules it enabled; before, it said "Enabled 0 module(s)"
 - With a rescue waiting for Restore, a SystemUI that is down is no longer failed at once
   ("SystemUI not running for <years>s"): it gets the normal 30 seconds
-- bp.sh and uninstall.sh work when started by their bare name from the module folder
+- bp.sh works when started by its bare name from the module folder
+- Help and README: a rescue waiting for Restore is not undone by uninstalling; restore first
 - tests/run.sh: off-device tests for the module scripts (`sh tests/run.sh`)
 
 ## v1.5
