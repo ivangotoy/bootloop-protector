@@ -145,6 +145,7 @@ good_at=$(now)
 trusted=0
 pid_last=$(pidof "$SYSTEMUI")
 down_since=0
+down_logged=0
 restarts=""
 softs=""
 
@@ -188,9 +189,11 @@ while :; do
       # Soft reboot or a restart asked from the WebUI
       pid_last=$pid
       down_since=0
+      down_logged=0
       restarts=""
     elif [ -n "$pid" ]; then
       down_since=0
+      down_logged=0
       if [ -n "$pid_last" ] && [ "$pid" != "$pid_last" ]; then
         keep=""
         n=0
@@ -206,20 +209,27 @@ while :; do
       # SystemUI stops early in a shutdown: not a failure, just exit
       shutting_down && exit 0
       # adb reboot sets no property that root can read here, but init stops zygote
-      # (and SystemUI with it) at once. A stopping or stopped zygote is no SystemUI
-      # failure: skip this poll. A crashed zygote shows "restarting", so a crash
-      # loop still counts, and the soft reboot check above still sees it.
-      case "$(getprop init.svc.zygote)" in
-        stopping|stopped)
-          down_since=0
-          ;;
-        *)
+      # (and SystemUI with it) at once, and a few seconds later every command this
+      # script starts dies at once, so getprop answers nothing. A missing SystemUI
+      # only counts while zygote is running or restarting (a crashed zygote shows
+      # "restarting", so crash loops still count). Stopping, stopped or no answer
+      # means the phone is going down: skip this poll.
+      zs=$(getprop init.svc.zygote)
+      case "$zs" in
+        running|restarting)
           if [ "$down_since" = 0 ]; then
+            # Logged from the next poll on: a shutdown ends this script before that
             down_since=$t
-            bp_log "SystemUI is not running"
           elif [ $((t - down_since)) -ge 30 ]; then
             failure "SystemUI not running for $((t - down_since))s"
+          elif [ "$down_logged" = 0 ]; then
+            down_logged=1
+            bp_log "SystemUI is not running ($((t - down_since))s, zygote $zs)"
           fi
+          ;;
+        *)
+          down_since=0
+          down_logged=0
           ;;
       esac
     fi

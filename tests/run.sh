@@ -66,7 +66,8 @@ case "$1" in
     [ "$n" -gt "${STUB_SHUTDOWN_AFTER:-0}" ] && echo 1
     ;;
   sys.powerctl) cat "$STUB_R/powerctl" 2>/dev/null ;;
-  init.svc.zygote) cat "$STUB_R/zygote.svc" 2>/dev/null ;;
+  # zygote runs unless a test writes $STUB_R/zygote.svc (an empty file = no answer)
+  init.svc.zygote) if [ -f "$STUB_R/zygote.svc" ]; then cat "$STUB_R/zygote.svc"; else echo running; fi ;;
 esac
 exit 0
 EOF
@@ -395,6 +396,39 @@ chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
 check "service: SystemUI down while zygote is restarting is logged" has "$DATA/bp.log" "SystemUI is not running"
 check "service: SystemUI down while zygote is restarting fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
+
+setup svc-sysui-zygote-no-answer
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# late in a shutdown every command dies at once: pidof and getprop answer nothing
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then : > "$STUB_R/zygote.svc"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI gone while getprop answers nothing is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while getprop answers nothing is no failure" not has "$DATA/bp.log" "FAILURE"
+
+setup svc-sysui-one-poll
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# SystemUI missing in one poll only (a shutdown ends the script before the next): not logged
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+n=$(( $(cat "$STUB_R/sysui.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/sysui.n"
+[ "$n" = 3 ] && exit 1
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI missing in one poll only is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI missing in one poll only is no failure" not has "$DATA/bp.log" "FAILURE"
 
 setup svc-sysui-ignore-epoch
 conf SYSTEMUI_MONITOR 1
