@@ -66,6 +66,7 @@ case "$1" in
     [ "$n" -gt "${STUB_SHUTDOWN_AFTER:-0}" ] && echo 1
     ;;
   sys.powerctl) cat "$STUB_R/powerctl" 2>/dev/null ;;
+  init.svc.zygote) cat "$STUB_R/zygote.svc" 2>/dev/null ;;
 esac
 exit 0
 EOF
@@ -361,6 +362,39 @@ STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
 check "service: SystemUI stopped by a reboot is not logged" not has "$DATA/bp.log" "SystemUI is not running"
 check "service: SystemUI stopped by a reboot is no failure" not has "$DATA/bp.log" "FAILURE"
 check "service: SystemUI stopped by a reboot: no reboot by the module" not rebooted
+
+setup svc-sysui-zygote-stopping
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# adb reboot on his phone: no property is readable, init stops zygote, SystemUI goes
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then echo stopping > "$STUB_R/zygote.svc"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI gone while zygote is stopping is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while zygote is stopping is no failure" not has "$DATA/bp.log" "FAILURE"
+check "service: SystemUI gone while zygote is stopping: no reboot by the module" not rebooted
+
+setup svc-sysui-zygote-restarting
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# a crashed zygote shows restarting: SystemUI down still counts
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then echo restarting > "$STUB_R/zygote.svc"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI down while zygote is restarting is logged" has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI down while zygote is restarting fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
 
 setup svc-sysui-ignore-epoch
 conf SYSTEMUI_MONITOR 1

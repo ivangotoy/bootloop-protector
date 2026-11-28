@@ -205,12 +205,23 @@ while :; do
     else
       # SystemUI stops early in a shutdown: not a failure, just exit
       shutting_down && exit 0
-      if [ "$down_since" = 0 ]; then
-        down_since=$t
-        bp_log "SystemUI is not running"
-      elif [ $((t - down_since)) -ge 30 ]; then
-        failure "SystemUI not running for $((t - down_since))s"
-      fi
+      # adb reboot sets no property that root can read here, but init stops zygote
+      # (and SystemUI with it) at once. A stopping or stopped zygote is no SystemUI
+      # failure: skip this poll. A crashed zygote shows "restarting", so a crash
+      # loop still counts, and the soft reboot check above still sees it.
+      case "$(getprop init.svc.zygote)" in
+        stopping|stopped)
+          down_since=0
+          ;;
+        *)
+          if [ "$down_since" = 0 ]; then
+            down_since=$t
+            bp_log "SystemUI is not running"
+          elif [ $((t - down_since)) -ge 30 ]; then
+            failure "SystemUI not running for $((t - down_since))s"
+          fi
+          ;;
+      esac
     fi
   fi
 
