@@ -156,7 +156,7 @@ while :; do
       rm -f "$BP_STATE/candidate"
       bp_log "Not trusting this setup - a rescue is waiting for Restore"
     else
-      mv -f "$BP_STATE/candidate" "$BP_STATE/baseline"
+      mv -f "$BP_STATE/candidate" "$BP_STATE/baseline" &&
       bp_log "Setup trusted after $trust_min min without problems"
     fi
     trusted=1
@@ -182,7 +182,7 @@ while :; do
 
   if [ "$monitor" = 1 ]; then
     pid=$(pidof "$SYSTEMUI")
-    if [ "$t" -lt "$(state_get sysui-ignore 0)" ]; then
+    if [ "$t" -lt "$(state_num sysui-ignore 0)" ]; then
       # Soft reboot or a restart asked from the WebUI
       pid_last=$pid
       down_since=0

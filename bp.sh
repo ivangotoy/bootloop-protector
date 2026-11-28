@@ -2,7 +2,7 @@
 # Bootloop Protector - command line used by the WebUI and the Action button
 # Usage: su -c 'sh /data/adb/modules/bootloop-protector/bp.sh <command>'
 
-MODDIR=${0%/*}
+case $0 in */*) MODDIR=${0%/*} ;; *) MODDIR=${BP_ROOT:-}/data/adb/modules/bootloop-protector ;; esac
 BP_STAGE=cli
 . "$MODDIR/common.sh"
 
@@ -13,13 +13,19 @@ valid_id() {
   return 0
 }
 
-# list_set FILE ENTRY 0|1 - add or remove one exact line, comments stay
+# list_set FILE ENTRY 0|1 - add or remove one entry, comments stay.
+# Lines match the way list_clean reads them: CR, spaces and a trailing comment do not count.
 list_set() {
   touch "$1"
   if [ "$3" = 1 ]; then
-    grep -Fxq "$2" "$1" || echo "$2" >> "$1"
+    list_clean "$1" | grep -Fxq -e "$2" || { end_line "$1"; printf '%s\n' "$2" >> "$1"; }
   else
-    grep -Fxv "$2" "$1" > "$1.tmp"
+    # the list is opened by this shell: a list that cannot be read fails here, before a temp copy exists
+    { while IFS= read -r l || [ -n "$l" ]; do
+      c=$(printf '%s\n' "$l" | sed -e 's/\r$//' -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+      [ "$c" = "$2" ] || printf '%s\n' "$l"
+    done | cat > "$1.tmp"; } < "$1" || { rm -f "$1.tmp"; return 1; }
+    # the list is only overwritten when the temp copy was written (cat reports a failed write)
     cat "$1.tmp" > "$1"
     rm -f "$1.tmp"
   fi
@@ -153,14 +159,15 @@ case "$1" in
   allow-module)
     valid_id "$2" || { echo "Bad module id"; exit 1; }
     [ "$2" = "$BP_ID" ] && exit 0
-    list_set "$BP_DATA/allowed-modules.txt" "$2" "$3"
+    list_set "$BP_DATA/allowed-modules.txt" "$2" "$3" || { echo "Could not write allowed-modules.txt"; exit 1; }
     bp_log "Never disable $2: $([ "$3" = 1 ] && echo on || echo off)"
     echo "ok"
     ;;
 
   allow-script)
-    case "$2" in ''|*/*) echo "Bad script name"; exit 1 ;; esac
-    list_set "$BP_DATA/allowed-scripts.txt" "$2" "$3"
+    # The list cannot hold a name with # or spaces at its ends: list_clean reads it as another name
+    case "$2" in ''|*/*|*'#'*|' '*|*' ') echo "Bad script name"; exit 1 ;; esac
+    list_set "$BP_DATA/allowed-scripts.txt" "$2" "$3" || { echo "Could not write allowed-scripts.txt"; exit 1; }
     bp_log "Never disable script $2: $([ "$3" = 1 ] && echo on || echo off)"
     echo "ok"
     ;;
@@ -178,9 +185,9 @@ case "$1" in
       TRUST_MINUTES) lo=1; hi=120 ;;
       *) echo "Unknown setting"; exit 1 ;;
     esac
-    case "$3" in ''|*[!0-9]*) echo "Bad value"; exit 1 ;; esac
-    if [ "$3" -lt "$lo" ] || [ "$3" -gt "$hi" ]; then echo "Out of range"; exit 1; fi
-    conf_set "$2" "$3"
+    case "$3" in ''|*[!0-9]*|0?*) echo "Bad value"; exit 1 ;; esac
+    if [ "${#3}" -gt 9 ] || [ "$3" -lt "$lo" ] || [ "$3" -gt "$hi" ]; then echo "Out of range"; exit 1; fi
+    conf_set "$2" "$3" || { echo "Could not write config"; exit 1; }
     bp_log "Setting $2=$3"
     refresh_desc
     echo "ok"
@@ -211,19 +218,20 @@ case "$1" in
     ;;
 
   enable-all)
-    n=0
+    # en, not n: restore sets n to its own count
+    en=0
     for m in "$MODULES_DIR"/*/; do
       m="${m%/}"
-      if [ -f "$m/disable" ]; then rm -f "$m/disable"; n=$((n + 1)); fi
+      if [ -f "$m/disable" ]; then rm -f "$m/disable"; en=$((en + 1)); fi
     done
     restore >/dev/null
-    bp_log "Enabled all modules ($n)"
+    bp_log "Enabled all modules ($en)"
     refresh_desc
-    echo "Enabled $n module(s). Reboot to apply."
+    echo "Enabled $en module(s). Reboot to apply."
     ;;
 
   trust-now)
-    take_snapshot "$BP_STATE/baseline"
+    take_snapshot "$BP_STATE/baseline" || { echo "Could not write the trusted setup"; exit 1; }
     rm -f "$BP_STATE/candidate"
     bp_log "Current setup marked as trusted by hand"
     refresh_desc

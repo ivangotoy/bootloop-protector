@@ -45,7 +45,17 @@ bp_log() {
 conf_num() {
   v=$(grep -m1 "^$1=" "$BP_CONF" 2>/dev/null | cut -d= -f2- | tr -d '\r\t ')
   case "$v" in ''|*[!0-9]*) echo "$2"; return ;; esac
+  # Leading zeros make shell arithmetic read the value as octal (08 is an error),
+  # and 10 or more digits are out of every range and too big for test
+  v=${v#"${v%%[!0]*}"}
+  case "$v" in '') v=0 ;; ??????????*) echo "$2"; return ;; esac
   if [ "$v" -lt "$3" ] || [ "$v" -gt "$4" ]; then echo "$2"; else echo "$v"; fi
+}
+
+# end_line FILE - a hand-edited file may lack the final newline: add it,
+# so the next append starts a line of its own
+end_line() {
+  if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then echo >> "$1"; fi
 }
 
 # conf_set KEY VALUE - change or add one setting, keeping comments
@@ -53,6 +63,7 @@ conf_set() {
   if grep -q "^$1=" "$BP_CONF" 2>/dev/null; then
     sed -i "s/^$1=.*/$1=$2/" "$BP_CONF"
   else
+    end_line "$BP_CONF"
     echo "$1=$2" >> "$BP_CONF"
   fi
 }
@@ -60,6 +71,16 @@ conf_set() {
 state_get() {
   v=$(cat "$BP_STATE/$1" 2>/dev/null)
   echo "${v:-$2}"
+}
+
+# state_num KEY DEFAULT - a state value for arithmetic: decimal digits only, leading
+# zeros dropped (08 is 8, like conf_num); empty, other characters or 19+ digits give DEFAULT
+state_num() {
+  v=$(cat "$BP_STATE/$1" 2>/dev/null)
+  case "$v" in ''|*[!0-9]*) echo "$2"; return ;; esac
+  v=${v#"${v%%[!0]*}"}
+  case "$v" in '') v=0 ;; ???????????????????*) echo "$2"; return ;; esac
+  echo "$v"
 }
 
 state_set() {
@@ -76,11 +97,11 @@ list_clean() {
 
 module_allowed() {
   [ "$1" = "$BP_ID" ] && return 0
-  list_clean "$BP_DATA/allowed-modules.txt" | grep -Fxq "$1"
+  list_clean "$BP_DATA/allowed-modules.txt" | grep -Fxq -e "$1"
 }
 
 script_allowed() {
-  list_clean "$BP_DATA/allowed-scripts.txt" | grep -Fxq "${1##*/}"
+  list_clean "$BP_DATA/allowed-scripts.txt" | grep -Fxq -e "${1##*/}"
 }
 
 # ---------- snapshots ----------
@@ -144,18 +165,20 @@ list_scripts() {
 # take_snapshot FILE - enabled modules and executable scripts with fingerprints
 take_snapshot() {
   tmp="$1.tmp"
-  : > "$tmp"
+  # written through cat, whose status reports a failed write: the old file then stays
+  {
   for m in "$MODULES_DIR"/*/; do
     m="${m%/}"
     [ -d "$m" ] || continue
     id="${m##*/}"
     [ "$id" = "$BP_ID" ] && continue
     [ -f "$m/disable" ] || [ -f "$m/remove" ] && continue
-    echo "module:$id $(mod_fp "$m")" >> "$tmp"
+    echo "module:$id $(mod_fp "$m")"
   done
   list_scripts | while IFS= read -r s; do
-    echo "script:$s $(cksum < "$s" | cut -d' ' -f1)" >> "$tmp"
+    echo "script:$s $(cksum < "$s" | cut -d' ' -f1)"
   done
+  } | cat > "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$1"
 }
 
@@ -169,16 +192,19 @@ disable_module() {
   # Record first, then disable: if the rescue is cut off in between, Restore
   # still knows about it (Restore skips items that are not really disabled)
   echo "module:$1" >> "$BP_STATE/rescue.list"
-  touch "$m/disable"
+  touch "$m/disable" || return 1
   bp_log "  disabled module $1"
+  # counted by whether it was switched off, not by whether the log line was written
+  return 0
 }
 
 disable_script() {
   [ -f "$1" ] && [ -x "$1" ] || return 1
   if script_allowed "$1"; then bp_log "  keep script $1 (allowed)"; return 1; fi
   echo "script:$1" >> "$BP_STATE/rescue.list"
-  chmod 644 "$1"
+  chmod 644 "$1" || return 1
   bp_log "  disabled script $1"
+  return 0
 }
 
 # Id of the active KernelSU/SukiSU metamodule (empty when there is none)
@@ -201,7 +227,13 @@ rescue() {
       level=2
     else
       take_snapshot "$BP_STATE/now"
-      grep -Fxv -f "$BP_STATE/baseline" "$BP_STATE/now" > "$BP_STATE/suspects"
+      # busybox grep matches every line with an empty pattern file, GNU grep none:
+      # with an empty trusted setup everything that runs now is new
+      if [ -s "$BP_STATE/baseline" ]; then
+        grep -Fxv -f "$BP_STATE/baseline" "$BP_STATE/now" > "$BP_STATE/suspects"
+      else
+        cat "$BP_STATE/now" > "$BP_STATE/suspects"
+      fi
       rm -f "$BP_STATE/now"
       if [ ! -s "$BP_STATE/suspects" ]; then
         bp_log "Nothing changed since the trusted setup - going to level 2"
@@ -292,7 +324,7 @@ restore() {
 # escalate REASON - run the next rescue level, or give up when both were used.
 # Returns 0 when a rescue ran (caller should reboot), 1 when it gave up.
 escalate() {
-  cur=$(state_get level 0)
+  cur=$(state_num level 0)
   next=$((cur + 1))
   if [ "$next" -gt 2 ]; then
     if [ ! -f "$BP_STATE/gaveup" ]; then
@@ -331,8 +363,9 @@ do_reboot() {
 set_desc() {
   prop="$BP_MOD/module.prop"
   [ -f "$prop" ] || return 0
-  grep -v '^description=' "$prop" > "$prop.tmp"
-  echo "description=$1" >> "$prop.tmp"
+  # module.prop is only overwritten when the temp copy was written
+  grep -v '^description=' "$prop" > "$prop.tmp" &&
+  echo "description=$1" >> "$prop.tmp" &&
   cat "$prop.tmp" > "$prop"
   rm -f "$prop.tmp"
 }
@@ -345,8 +378,8 @@ refresh_desc() {
   if [ -f "$BP_STATE/last-rescue" ]; then
     lvl=$(grep '^level=' "$BP_STATE/last-rescue" | cut -d= -f2)
     cnt=$(grep '^count=' "$BP_STATE/last-rescue" | cut -d= -f2)
-    t=$(grep '^time=' "$BP_STATE/last-rescue" | cut -d= -f2)
-    when=$(date -d "@$t" '+%d.%m %H:%M' 2>/dev/null || echo "$t")
+    _rt=$(grep '^time=' "$BP_STATE/last-rescue" | cut -d= -f2)
+    when=$(date -d "@$_rt" '+%d.%m %H:%M' 2>/dev/null || echo "$_rt")
     set_desc "⚠️ Rescued $when: $cnt item(s) disabled (level $lvl). Tap Action to restore them."
     return
   fi

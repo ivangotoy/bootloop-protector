@@ -1,3 +1,29 @@
+## Unreleased
+
+- Uninstalling switches back on the modules and scripts a rescue had switched off before it
+  removes the data folder; before, they stayed switched off after the module was gone
+- When a file cannot be written (a full /data), Never disable, set-conf and trust-now report
+  it and keep the allow list, the config and the trusted setup as they were; before, an allow
+  list or the trusted setup could be emptied and the change shown as done. module.prop is kept
+  the same way
+- The log says "Setup trusted" only when the trusted setup was really recorded
+- A rescue counts what it switched off also when the log cannot be written; before, it counted
+  nothing and gave up instead of rebooting. An item it could not switch off is not counted
+- Level 1 rescue with an empty trusted setup treats every module and script as new
+- Numbers with a leading zero (08, 09) in the config and the state files are read as decimal;
+  a damaged state value falls back to its default instead of stopping the boot script
+- The boot counter is synced to storage right after it is written, so a hard reset right after
+  cannot lose it
+- Never disable entries match the way the lists are read (spaces, CR and comments do not count),
+  names that start with a dash work, and a script name the list cannot hold is refused
+- Appends to hand-edited config and allow-list files start a line of their own; the YABP
+  allow-list migration keeps every entry
+- Enable all reports how many modules it enabled; before, it said "Enabled 0 module(s)"
+- With a rescue waiting for Restore, a SystemUI that is down is no longer failed at once
+  ("SystemUI not running for <years>s"): it gets the normal 30 seconds
+- bp.sh and uninstall.sh work when started by their bare name from the module folder
+- tests/run.sh: off-device tests for the module scripts (`sh tests/run.sh`)
+
 ## v1.5
 
 - Help: the Log section is in the contents now, so a tap takes you straight to it
