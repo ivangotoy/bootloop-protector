@@ -542,6 +542,24 @@ scenario floor "VERSION_CODE_FLOOR=100000" "" ""; refused_early "versionCode bel
 RUN_PATH=$W/unzip UNZIP_FAULT=test-zip scenario zip-test "" "" ""; refused_early "zip test fails" "zip test failed"
 RUN_PATH=$W/unzip UNZIP_FAULT=no-updatejson scenario no-updatejson "" "" ""; refused_early "updateJson missing in the zip" "updateJson not set"
 scenario release-exists "" "" release-exists; refused_early "release with the tag exists" "release $TAG exists"
+# a <file>.sha256 entry that does not hold its file's hash (the python step stops, no ERROR: line)
+t_sidecar() { python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a") as z:
+    z.writestr("example.bin", "example\n"); z.writestr("example.bin.sha256", "0" * 64 + "  example.bin\n")' .ci-out/module.zip; }
+TAMPER=t_sidecar scenario sidecar "" "" ""
+check "sidecar with a wrong hash: refused" bash -c '[ "$1" != 0 ]' _ "$RC"
+check "sidecar with a wrong hash: says why" grep -qF "sidecar example.bin.sha256 does not match example.bin" "$S/out"
+check "sidecar with a wrong hash: no draft, nothing published" nothing_started
+check "sidecar with a wrong hash: header file removed" tmp_empty
+# no token: stops before any forge or git call
+S="$W/no-token"
+mkdir -p "$S/log" "$S/tmp"
+(cd "$S" && PATH="$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL=http://127.0.0.1:1 REPOSITORY="$REPOSITORY" \
+  BASE_SHA=0 RELEASE_TOKEN="" RUN_NUMBER="$RUN_NUMBER" bash "$REPO/.forgejo/module-ci.sh" release "$S") > "$S/out" 2>&1
+RC=$?
+check "release without a token: refused" bash -c '[ "$1" != 0 ] && grep -q "RELEASE_TOKEN" "$2"' _ "$RC" "$S/out"
+check "release without a token: no curl or git call" [ -z "$(ls -A "$S/log")" ]
+check "release without a token: no header file" tmp_empty
 scenario tag-exists "" "" tag-exists; refused_early "tag exists" "tag $TAG exists"
 
 # after the draft, before publish: the draft is deleted and main does not move
