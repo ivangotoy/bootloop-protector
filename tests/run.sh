@@ -617,6 +617,82 @@ run bp.sh enable-all
 check "enable-all: reports the modules it enabled" hasx "$R/out" "Enabled 2 module(s). Reboot to apply."
 check "enable-all: modules enabled" not disabled example_a
 
+# ---------- fallback and refusal branches (fork rows) ----------
+
+setup fork-pfd-gaveup-watch
+add_mod example_mod
+touch "$DATA/state/gaveup"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "post-fs-data after giving up: only watching" has "$DATA/bp.log" "Gave up earlier - only watching"
+check "post-fs-data after giving up: boot still counted" [ "$(state attempts)" = 4 ]
+check "post-fs-data after giving up: no rescue" not disabled example_mod
+check "post-fs-data after giving up: no reboot" not rebooted
+
+setup fork-pfd-level1-unchanged
+add_mod example_a
+run bp.sh trust-now
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "level 1 with nothing changed: goes to level 2" has "$DATA/bp.log" "Nothing changed since the trusted setup - going to level 2"
+check "level 1 with nothing changed: level 2 recorded" [ "$(state level)" = 2 ]
+check "level 1 with nothing changed: level 2 disables the module" disabled example_a
+check "level 1 with nothing changed: reboots" rebooted
+
+setup fork-pfd-level1-all-kept
+add_mod example_a
+run bp.sh trust-now
+add_mod example_new
+echo example_new >> "$DATA/allowed-modules.txt"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "level 1 with every suspect kept: goes to level 2" has "$DATA/bp.log" "Level 1 found nothing it may disable - going to level 2"
+check "level 1 with every suspect kept: level 2 recorded" [ "$(state level)" = 2 ]
+check "level 1 with every suspect kept: never-disable module kept" not disabled example_new
+check "level 1 with every suspect kept: level 2 disables the trusted module" disabled example_a
+check "level 1 with every suspect kept: reboots" rebooted
+
+setup fork-svc-timeout-gaveup
+conf BOOT_TIMEOUT 60
+touch "$DATA/state/gaveup"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service: stuck boot after giving up is logged" has "$DATA/bp.log" "Boot did not complete in 60s"
+check "service: stuck boot after giving up says so" has "$DATA/bp.log" "Gave up earlier - not rebooting"
+check "service: stuck boot after giving up: no reboot" not rebooted
+
+setup fork-svc-sysui-crash-loop
+add_mod example_mod
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# SystemUI comes back with a new pid at every poll (pids above any pid_max)
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+n=$(( $(cat "$STUB_R/sysui.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/sysui.n"
+echo $((99999990 + n))
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service: SystemUI restarts are logged" has "$DATA/bp.log" "SystemUI restarted (2 in the last 60s)"
+check "service: SystemUI crash loop is a failure" has "$DATA/bp.log" "FAILURE: SystemUI crash loop (3 restarts in 60s)"
+check "service: SystemUI crash loop rescue disables the module" disabled example_mod
+check "service: SystemUI crash loop reboots" rebooted
+
+setup fork-cli-unknown
+run bp.sh example-command
+rc=$?
+check "bp.sh unknown command: exits 1" [ "$rc" = 1 ]
+check "bp.sh unknown command: lists the commands" has "$R/out" "Commands: status"
+
+setup fork-cli-script-list-write-fails
+printf 'keep.sh\nexample.sh\n' >> "$DATA/allowed-scripts.txt"
+cp "$DATA/allowed-scripts.txt" "$R/list.before"
+run_nofsz bp.sh allow-script example.sh 0
+check "allow-script, list copy cannot be written: list unchanged" cmp -s "$R/list.before" "$DATA/allowed-scripts.txt"
+check "allow-script, list copy cannot be written: no temp copy left" [ ! -e "$DATA/allowed-scripts.txt.tmp" ]
+check "allow-script, list copy cannot be written: failure reported" sh -c 'grep -qx "Could not write allowed-scripts.txt" "$1" && grep -qx "exit 1" "$1"' sh "$R/out"
+
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
 if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
