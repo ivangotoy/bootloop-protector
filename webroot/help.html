@@ -297,7 +297,8 @@
 <div class="sec-title" id="files">files</div>
 <div class="box">
   <p>Everything is in one folder, <code>/data/adb/bootloop-protector</code>, and survives module updates.
-  Uninstalling the module removes it.</p>
+  Uninstalling the module removes it. A rescue waiting for Restore is not undone by the
+  uninstall: tap Restore first, or the rescued modules and scripts stay off.</p>
   <div class="tw"><table>
     <tr><td>config</td><td>settings</td></tr>
     <tr><td>allowed-modules.txt</td><td>modules set to Never disable</td></tr>

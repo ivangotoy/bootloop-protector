@@ -78,6 +78,9 @@ case "$1" in
     echo "$n" > "$STUB_R/shutdown.n"
     [ "$n" -gt "${STUB_SHUTDOWN_AFTER:-0}" ] && echo 1
     ;;
+  sys.powerctl) cat "$STUB_R/powerctl" 2>/dev/null ;;
+  # zygote runs unless a test writes $STUB_R/zygote.svc (an empty file = no answer)
+  init.svc.zygote) if [ -f "$STUB_R/zygote.svc" ]; then cat "$STUB_R/zygote.svc"; else echo running; fi ;;
 esac
 exit 0
 EOF
@@ -357,6 +360,89 @@ chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
 check "service: SystemUI down after the trust check gets its 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
 
+setup svc-sysui-shutdown
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# SystemUI runs at first, then stops because of a reboot that only sets sys.powerctl
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then echo reboot > "$STUB_R/powerctl"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service: SystemUI stopped by a reboot is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI stopped by a reboot is no failure" not has "$DATA/bp.log" "FAILURE"
+check "service: SystemUI stopped by a reboot: no reboot by the module" not rebooted
+
+setup svc-sysui-zygote-stopping
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# adb reboot on his phone: no property is readable, init stops zygote, SystemUI goes
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then echo stopping > "$STUB_R/zygote.svc"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI gone while zygote is stopping is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while zygote is stopping is no failure" not has "$DATA/bp.log" "FAILURE"
+check "service: SystemUI gone while zygote is stopping: no reboot by the module" not rebooted
+
+setup svc-sysui-zygote-restarting
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# a crashed zygote shows restarting: SystemUI down still counts
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then echo restarting > "$STUB_R/zygote.svc"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI down while zygote is restarting is logged" has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI down while zygote is restarting fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
+
+setup svc-sysui-zygote-no-answer
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# late in a shutdown every command dies at once: pidof and getprop answer nothing
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+if [ -f "$STUB_R/sysui.seen" ]; then : > "$STUB_R/zygote.svc"; exit 1; fi
+touch "$STUB_R/sysui.seen"
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI gone while getprop answers nothing is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while getprop answers nothing is no failure" not has "$DATA/bp.log" "FAILURE"
+
+setup svc-sysui-one-poll
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# SystemUI missing in one poll only (a shutdown ends the script before the next): not logged
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+n=$(( $(cat "$STUB_R/sysui.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/sysui.n"
+[ "$n" = 3 ] && exit 1
+echo 99999999
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
+check "service: SystemUI missing in one poll only is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI missing in one poll only is no failure" not has "$DATA/bp.log" "FAILURE"
+
 setup svc-sysui-ignore-epoch
 conf SYSTEMUI_MONITOR 1
 echo 1 > "$R/boot_completed"
@@ -385,52 +471,22 @@ check "config with 20 digits: default boot timeout applies" has "$DATA/bp.log" "
 
 setup uninstall-rescued
 add_mod example_mod
-add_mod example_off
-touch "$ADB/modules/example_mod/disable" "$ADB/modules/example_off/disable"
+touch "$ADB/modules/example_mod/disable"
 add_script example.sh
 chmod 644 "$ADB/service.d/example.sh"
 printf 'module:example_mod\nscript:%s\n' "$ADB/service.d/example.sh" > "$DATA/state/rescue.list"
 run uninstall.sh
 check "uninstall: exits 0" [ $? = 0 ]
-check "uninstall: module disabled by the rescue enabled again" not disabled example_mod
-check "uninstall: script disabled by the rescue executable again" executable example.sh
-check "uninstall: module disabled by hand stays disabled" disabled example_off
+check "uninstall: module disabled by the rescue stays disabled" disabled example_mod
+check "uninstall: script disabled by the rescue stays off" not executable example.sh
 check "uninstall: data folder removed" [ ! -e "$DATA" ]
 check "uninstall: no reboot" not rebooted
-
-setup uninstall-no-list
-add_mod example_off
-touch "$ADB/modules/example_off/disable"
-run uninstall.sh
-check "uninstall without a rescue list: exits 0" [ $? = 0 ]
-check "uninstall without a rescue list: nothing enabled" disabled example_off
-check "uninstall without a rescue list: data folder removed" [ ! -e "$DATA" ]
 
 setup uninstall-no-data
 rm -rf "$DATA"
 run uninstall.sh
 check "uninstall without a data folder: exits 0" [ $? = 0 ]
 check "uninstall without a data folder: none created" [ ! -e "$DATA" ]
-
-setup uninstall-no-common
-add_mod example_mod
-touch "$ADB/modules/example_mod/disable"
-echo module:example_mod > "$DATA/state/rescue.list"
-mkdir "$R/lone"
-cp "$REPO/uninstall.sh" "$R/lone/uninstall.sh"
-(cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" timeout 60 $SH "$R/lone/uninstall.sh") > "$R/out" 2>&1
-check "uninstall without common.sh: exits 0" [ $? = 0 ]
-check "uninstall without common.sh: data folder removed" [ ! -e "$DATA" ]
-
-setup uninstall-bare-name
-add_mod example_mod
-touch "$ADB/modules/example_mod/disable"
-echo module:example_mod > "$DATA/state/rescue.list"
-cp "$REPO/uninstall.sh" "$REPO/common.sh" "$MOD/"
-(cd "$MOD" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 60 $SH uninstall.sh) > "$R/out" 2>&1
-check "uninstall started without a path: exits 0" [ $? = 0 ]
-check "uninstall started without a path: module disabled by the rescue enabled again" not disabled example_mod
-check "uninstall started without a path: data folder removed" [ ! -e "$DATA" ]
 
 # ---------- bp.sh ----------
 

@@ -1,15 +1,31 @@
+## v1.6
+
+- When a file cannot be written (a full /data), Never disable, set-conf and trust-now report
+  it and keep the allow list, the config and the trusted setup as they were; before, an allow
+  list or the trusted setup could be emptied and the change shown as done. module.prop is kept
+  the same way
+- The log says "Setup trusted" only when the trusted setup was really recorded
+- A rescue counts what it switched off also when the log cannot be written; before, it counted
+  nothing and gave up instead of rebooting. An item it could not switch off is not counted
+- Level 1 rescue with an empty trusted setup treats every module and script as new
+- Numbers with a leading zero (08, 09) in the config and the state files are read as decimal;
+  a damaged state value falls back to its default instead of stopping the boot script
+- The boot counter is synced to storage right after it is written, so a hard reset right after
+  cannot lose it
+- Never disable entries match the way the lists are read (spaces, CR and comments do not count),
+  names that start with a dash work, and a script name the list cannot hold is refused
+- Appends to hand-edited config and allow-list files start a line of their own; the YABP
+  allow-list migration keeps every entry
+- Enable all reports how many modules it enabled; before, it said "Enabled 0 module(s)"
+- With a rescue waiting for Restore, a SystemUI that is down is no longer failed at once
+  ("SystemUI not running for <years>s"): it gets the normal 30 seconds
+- bp.sh works when started by its bare name from the module folder
+- A reboot started with adb reboot is no longer logged as "SystemUI is not running", and a slow shutdown can no longer be taken for a SystemUI failure
+- Help and README: a rescue waiting for Restore is not undone by uninstalling; restore first
+
 ## v1.5
 
 - Help: the Log section is in the contents now, so a tap takes you straight to it
-
-### Fork fixes
-
-- When a file cannot be written (a full /data), Never disable, set-conf and trust-now
-  now report it and keep the allow list, the config and the trusted setup as they were;
-  before, an allow list or the trusted setup could be emptied and the change shown as done
-- The log says "Setup trusted" only when the trusted setup was really recorded
-- A rescue counts what it switched off also when the log cannot be written; before, it
-  counted nothing and gave up instead of rebooting
 
 ## v1.4
 
@@ -33,15 +49,6 @@
 
 ### Fork build (Forgejo)
 
-- Uninstalling switches back on the modules and scripts a rescue had switched off before it
-  removes the data folder, also when uninstall.sh is started by its bare name
-- bp.sh works when started by its bare name from the module folder (`sh bp.sh status`)
-- The boot counter is synced to storage right after it is written
-- Numbers with a leading zero (08, 09) in the config and the state files are read as decimal;
-  a damaged state value falls back to its default instead of stopping the boot script
-- The allow lists and module.prop are kept when their temporary copy cannot be written
-- Appends to hand-edited config and allow-list files start a line of their own
-- Level 1 rescue with an empty trusted setup treats every module and script as new
 - Updates come from the Forgejo build
 
 ## v1.2
