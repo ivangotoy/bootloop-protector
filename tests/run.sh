@@ -693,6 +693,54 @@ check "allow-script, list copy cannot be written: list unchanged" cmp -s "$R/lis
 check "allow-script, list copy cannot be written: no temp copy left" [ ! -e "$DATA/allowed-scripts.txt.tmp" ]
 check "allow-script, list copy cannot be written: failure reported" sh -c 'grep -qx "Could not write allowed-scripts.txt" "$1" && grep -qx "exit 1" "$1"' sh "$R/out"
 
+setup fork-action-restore
+add_mod example_mod
+add_mod example_off
+touch "$ADB/modules/example_mod/disable" "$ADB/modules/example_off/disable"
+add_script example.sh
+chmod 644 "$ADB/service.d/example.sh"
+printf 'module:example_mod\nscript:%s\n' "$ADB/service.d/example.sh" > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=2\nreason=example\ncount=2\n' > "$DATA/state/last-rescue"
+touch "$DATA/state/gaveup"
+run action.sh
+check "action: module disabled by the rescue enabled again" not disabled example_mod
+check "action: script disabled by the rescue executable again" executable example.sh
+check "action: module disabled by hand stays disabled" disabled example_off
+check "action: rescue closed" sh -c '[ ! -e "$1/rescue.list" ] && [ ! -e "$1/last-rescue" ] && [ ! -e "$1/gaveup" ]' sh "$DATA/state"
+check "action: reports what it re-enabled" hasx "$R/out" "Re-enabled 2 item(s). Reboot to apply."
+check "action: module card armed again" has "$MOD/module.prop" "description=🛡️ Armed"
+run action.sh
+check "action without a rescue: nothing to restore" hasx "$R/out" "Nothing to restore - no rescue happened."
+check "action without a rescue: module disabled by hand stays disabled" disabled example_off
+
+setup fork-cli-dismiss
+add_mod example_mod
+touch "$ADB/modules/example_mod/disable"
+echo module:example_mod > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=1\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+run bp.sh dismiss
+check "dismiss: rescue closed" sh -c '[ ! -e "$1/rescue.list" ] && [ ! -e "$1/last-rescue" ]' sh "$DATA/state"
+check "dismiss: rescued module stays disabled" disabled example_mod
+check "dismiss: says so" hasx "$R/out" "Rescue closed. The items stay disabled."
+
+setup fork-cli-disable-all
+add_mod example_mod
+add_script example.sh
+run bp.sh disable-all
+check "disable-all: module disabled" disabled example_mod
+check "disable-all: script switched off" not executable example.sh
+check "disable-all: reports the count" hasx "$R/out" "Disabled 2 item(s). Reboot to apply."
+check "disable-all: no reboot" not rebooted
+run bp.sh clear-log
+check "clear-log: log holds only the clear line" sh -c '[ "$(grep -c . "$1")" = 1 ] && grep -q "Log cleared" "$1"' sh "$DATA/bp.log"
+if [ -d /sdcard/Download ] || [ -d /storage/emulated/0/Download ]; then
+  skip "save-log without a Download folder (this host has one)"
+else
+  run bp.sh save-log
+  rc=$?
+  check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
+fi
+
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
 if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
