@@ -6,7 +6,10 @@ routes that .forgejo/module-ci.sh release uses, on 127.0.0.1.
 Every request is logged as one JSON line (method, path, Authorization header,
 body size). FAKE_FORGE_FAIL=upload answers asset uploads with 500, =publish the publish PATCH,
 =publish-lost applies the publish PATCH and then answers 500 (a lost reply),
-=draft-lost creates the draft release and then answers 500.
+=draft-lost creates the draft release and then answers 500. =release-exists and =tag-exists
+answer the checks before the draft as if the tag were taken, =tag-elsewhere reports the published
+tag at another commit, =download-differs and =anon-differs change the asset bytes in the
+authenticated and the anonymous download, =stale-raw serves an old update.json on the raw route.
 """
 import json
 import os
@@ -60,10 +63,14 @@ class Handler(BaseHTTPRequestHandler):
         if m == "GET" and p.startswith(API + "/releases/tags/"):
             tag = p.rsplit("/", 1)[1]
             r = [x for x in releases.values() if x["tag"] == tag and not x["draft"]]
+            if FAIL == "release-exists":
+                return self.reply(200, {"id": 99})
             return self.reply(200, {"id": r[0]["id"]}) if r else self.reply(404, {"message": "not found"})
         if m == "GET" and p.startswith(API + "/tags/"):
             tag = p.rsplit("/", 1)[1]
             r = [x for x in releases.values() if x["tag"] == tag and not x["draft"]]
+            if FAIL == "tag-exists" or (FAIL == "tag-elsewhere" and r):
+                return self.reply(200, {"name": tag, "commit": {"sha": "0" * 40}})
             return self.reply(200, {"name": tag, "commit": {"sha": r[0]["target"]}}) if r else self.reply(404, {"message": "not found"})
         if m == "POST" and p == API + "/releases":
             req = json.loads(body)
@@ -107,11 +114,15 @@ class Handler(BaseHTTPRequestHandler):
             tag, name = p.split("/")[-2:]
             for a in assets.values():
                 r = releases.get(a["release"])
-                if r and r["tag"] == tag and a["name"] == name and (not r["draft"] or self.headers.get("Authorization")):
-                    return self.reply(200, a["data"], "application/zip")
+                auth = bool(self.headers.get("Authorization"))
+                if r and r["tag"] == tag and a["name"] == name and (not r["draft"] or auth):
+                    bad = FAIL == ("download-differs" if auth else "anon-differs")
+                    return self.reply(200, a["data"] + (b"x" if bad else b""), "application/zip")
             return self.reply(404, {"message": "not found"})
         if m == "GET" and p.startswith(f"/{REPO}/raw/branch/main/"):
             path = p[len(f"/{REPO}/raw/branch/main/"):]
+            if FAIL == "stale-raw":
+                return self.reply(200, b'{"versionCode": 0}\n', "text/plain")
             out = subprocess.run(["git", "--git-dir", ORIGIN, "show", f"main:{path}"], capture_output=True)
             return self.reply(200, out.stdout, "text/plain") if out.returncode == 0 else self.reply(404, {"message": "not found"})
         return self.reply(404, {"message": "no route"})

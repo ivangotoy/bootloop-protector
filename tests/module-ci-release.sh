@@ -49,6 +49,20 @@ done
 exec "$REAL_GIT" "\$@"
 EOF
 chmod 755 "$W/bin/curl" "$W/bin/git"
+# fault injection for the release run only (RUN_PATH): unzip that fails or alters one call
+# (UNZIP_FAULT), sleep that returns at once (the harness itself keeps the real sleep)
+mkdir -p "$W/unzip" "$W/nosleep"
+cat > "$W/unzip/unzip" <<EOF
+#!/bin/sh
+case "\$UNZIP_FAULT \$1 \$2" in
+  "test-zip -tq "*/"$ZIP_NAME") exit 1 ;;
+  "test-back -tq "*/back.zip) exit 1 ;;
+  "no-updatejson -p "*/"$ZIP_NAME") "$(command -v unzip)" "\$@" | grep -v '^updateJson='; exit 0 ;;
+esac
+exec "$(command -v unzip)" "\$@"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$W/nosleep/sleep"
+chmod 755 "$W/unzip/unzip" "$W/nosleep/sleep"
 
 # scenario NAME CONF_LINES VERSION FAIL - fork main (BASE) and upstream (one new commit)
 # from this tree, a build of their merge like the build step makes, then the release
@@ -138,6 +152,13 @@ PY
     build
   ) || { bad "$1: build outputs"; return 1; }
   SRC=$(head -n1 "$S/src/.ci-out/src")
+  # TAMPER=function: changes what the build left in .ci-out (runs in $S/src) before the release
+  if [ -n "${TAMPER:-}" ]; then (cd "$S/src" && "$TAMPER") || { bad "$1: tamper"; return 1; }; fi
+  # REJECT_PUSH=1: origin refuses every push from now on
+  if [ -n "${REJECT_PUSH:-}" ]; then
+    printf '#!/bin/sh\necho "example: pushes refused" >&2\nexit 1\n' > "$S/origin.git/hooks/pre-receive"
+    chmod 755 "$S/origin.git/hooks/pre-receive"
+  fi
 
   rm -f "$S/port"
   FAKE_FORGE_FAIL="$4" python3 -I "$REPO/tests/fake-forge.py" "$S/port" "$S/requests" "$S/origin.git" "$REPOSITORY" &
@@ -147,8 +168,8 @@ PY
   SERVER_URL="http://127.0.0.1:$(cat "$S/port")"
   printf '[url "file://%s/origin.git"]\n\tinsteadOf = %s/%s.git\n' "$S" "$SERVER_URL" "$REPOSITORY" >> "$GIT_CONFIG_GLOBAL"
 
-  (cd "$S" && GIT_ALLOW_PROTOCOL=file PATH="$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL="$SERVER_URL" \
-    REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" \
+  (cd "$S" && GIT_ALLOW_PROTOCOL=file PATH="${RUN_PATH:+$RUN_PATH:}$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL="$SERVER_URL" \
+    REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" UNZIP_FAULT="${UNZIP_FAULT:-}" \
     bash "$REPO/.forgejo/module-ci.sh" release "$S/src") > "$S/out" 2>&1
   RC=$?
   cp "$S/requests" "$S/requests.release" 2>/dev/null
@@ -190,6 +211,12 @@ retry_reads_only() {
   [ "$gets" -ge "${1:-1}" ]
 }
 not_published() { ! grep -q '^PATCH ' "$S/calls"; }
+died() { grep "^ERROR: " "$S/out" | grep -qF -e "$1"; }
+no_draft() { ! grep -q "^POST $A/releases auth$" "$S/calls"; }
+draft_deleted() { grep -qx "DELETE $A/releases/1 auth" "$S/calls" && not_published; }
+kept_published() { grep -qx "PATCH $A/releases/1 auth" "$S/calls" && ! grep -q '^DELETE ' "$S/calls"; }
+nothing_started() { no_draft && not_published; }
+update_committed() { [ "$("$REAL_GIT" --git-dir "$S/origin.git" log -1 --format=%s main 2>/dev/null)" = "update.json: $TAG (versionCode $VC)" ]; }
 
 conf_offset() { local v; v=$(sed -n 's/^VERSION_CODE_OFFSET=//p' "$REPO/.forgejo/module-ci.conf" | head -n1); echo "${v:-0}"; }
 BUILT_VC=$(sed -n 's/^versionCode=//p' "$REPO/module.prop" | head -n1)
@@ -379,14 +406,16 @@ check "build step: build() keeps the caller's git low-speed time, gets the defau
 
 # Build step: $OUT belongs to the build user (merged upstream code). Root must follow no
 # link it left there. build() plays the untrusted build; V is a folder outside the build.
+# Optional: $3 = more conf lines, BUILD_PREP = function run in the work tree after its first commit.
 build_case() {
   local d="$S/b-$1"
   rm -rf "$d"; mkdir -p "$d/work/.forgejo" "$d/v"
   cp "$REPO/.forgejo/module-ci.sh" "$d/work/.forgejo/"
-  printf 'V=%s\nbuild() { %s; }\n' "$d/v" "$2" > "$d/work/.forgejo/module-ci.conf"
+  printf 'V=%s\nbuild() { %s; }\n%s\n' "$d/v" "$2" "${3:-}" > "$d/work/.forgejo/module-ci.conf"
   echo precious > "$d/v/file"
   echo "example secret line" > "$d/v/secret"
   ( cd "$d/work" && "$REAL_GIT" init -q && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m seed ) || bad "build: $1 fixture"
+  if [ -n "${BUILD_PREP:-}" ]; then (cd "$d/work" && "$BUILD_PREP" "$d") || bad "build: $1 prep"; fi
   : > "$S/setpriv-kills"
   (cd "$d" && env -u WORK -u OUT -u BUILD_UID PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
     REPOSITORY=example/example_mod BASE_SHA="$("$REAL_GIT" -C "$d/work" rev-parse HEAD)" \
@@ -408,6 +437,28 @@ check "build step, upstream-desc planted as a link: file behind it not copied" s
 build_case uphard 'printf x > "$OUT/module.zip"; ln "$V/secret" "$OUT/upstream-desc"'
 check "build step, upstream-desc planted as a hard link: refused" [ "$RC" != 0 ]
 check "build step, upstream-desc planted as a hard link: file behind it not copied" sh -c '! grep -qs "secret line" "$1"' sh "$D/work/.ci-out/desc"
+build_case outlink 'rm -rf "$OUT"; ln -s "$V" "$OUT"'
+check "build step, .ci-out replaced by a link: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: .*/.ci-out is not a directory" "$2"' sh "$RC" "$D/log"
+check "build step, .ci-out replaced by a link: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+build_case nozip ':'
+check "build step, no zip: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: build left no .*/module.zip" "$2"' sh "$RC" "$D/log"
+check "build step, no zip: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+# upstream changes the same line as the fork since their shared first commit
+prep_conflict() {
+  set -e
+  echo base > example.txt; "$REAL_GIT" add example.txt; "$REAL_GIT" commit -q -m "example base"
+  "$REAL_GIT" checkout -q -b up; echo upstream > example.txt; "$REAL_GIT" commit -q -am "example upstream"
+  "$REAL_GIT" init -q --bare "$1/up.git"; "$REAL_GIT" push -q "$1/up.git" up:refs/heads/main
+  "$REAL_GIT" checkout -q main; echo fork > example.txt; "$REAL_GIT" commit -q -am "example fork"
+}
+BUILD_PREP=prep_conflict build_case conflict ':' "UPSTREAM_URL=file://$S/b-conflict/up.git
+UPSTREAM_BRANCH=main"
+check "build step, merge conflict with upstream: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: merge conflict with upstream" "$2"' sh "$RC" "$D/log"
+check "build step, merge conflict with upstream: stops before the build" not grep -q . "$S/setpriv-kills"
+(cd "$S" && PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 REPOSITORY=example/example_mod BASE_SHA=0 \
+  timeout 60 bash "$REPO/.forgejo/module-ci.sh" example-mode "$S") > "$S/mode.log" 2>&1
+RC=$?
+check "unknown mode: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: unknown mode example-mode" "$2"' sh "$RC" "$S/mode.log"
 
 # ---------- versionCode above the last published release ----------
 # update.json at the dispatched commit already holds what offset alone would give
@@ -437,5 +488,95 @@ check "same commit released again, main moved: update.json versionCode above the
 MAIN_MOVED_JSON="{\"version\": \"v0-ci1\", \"versionCode\": $MOVED_VC}" scenario moved-merge "" "" ""
 check "merge to push, main moved: refused" bash -c '[ "$1" != 0 ] && grep -q "push of the merge failed" "$2"' _ "$RC" "$S/out"
 check "merge to push, main moved: nothing published, draft deleted" bash -c '! grep -q "^PATCH " "$1" && grep -qx "DELETE $2/releases/1 auth" "$1"' _ "$S/calls" "$A"
+
+# ---------- every other refusal of the release step ----------
+# before the draft: build outputs that do not hold up, versionCode rules; each stops with its
+# own message, makes no draft and leaves no header file
+
+up_sha() { sed -n 2p .ci-out/src; }
+rebundle() {
+  rm -f .ci-out/merge.bundle
+  "$REAL_GIT" bundle create -q .ci-out/merge.bundle "$BASE..main" &&
+    printf '%s\n%s\n' "$("$REAL_GIT" rev-parse HEAD)" "$1" > .ci-out/src
+}
+t_desc_link() { rm -f .ci-out/desc && ln -s src .ci-out/desc; }
+t_bad_src() { printf 'example\n%s\n' "$(up_sha)" > .ci-out/src; }
+t_bad_up() { printf '%s\nexample\n' "$(sed -n 1p .ci-out/src)" > .ci-out/src; }
+t_up_off() { printf '%s\n%s\n' "$(sed -n 1p .ci-out/src)" "$BASE" > .ci-out/src; }
+t_no_bundle() { rm -f .ci-out/merge.bundle; }
+t_tip() { u=$(up_sha); printf '%s\n%s\n' "$u" "$u" > .ci-out/src; }
+t_parents() {
+  u=$(up_sha)
+  "$REAL_GIT" checkout -q -B main "$BASE" && echo "example" >> LICENSE &&
+    "$REAL_GIT" commit -q -am "example single parent" && rebundle "$u"
+}
+t_tree() { u=$(up_sha); echo "example" >> LICENSE && "$REAL_GIT" commit -q --amend -a --no-edit && rebundle "$u"; }
+t_message() { u=$(up_sha); "$REAL_GIT" commit -q --amend -m "Merge example" -m "Text generated by an example tool" && rebundle "$u"; }
+t_zip_noprop() { python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("LICENSE", "example\n")' .ci-out/module.zip; }
+t_zip_badvc() { python3 -I -c 'import re, sys, zipfile
+src = zipfile.ZipFile(sys.argv[1]); items = [(i.filename, src.read(i)) for i in src.infolist()]; src.close()
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for n, d in items:
+        z.writestr(n, re.sub(rb"(?m)^versionCode=.*$", b"versionCode=7x", d) if n == "module.prop" else d)' .ci-out/module.zip; }
+
+refused_early() {
+  check "$1: refused" bash -c '[ "$1" != 0 ]' _ "$RC"
+  check "$1: says why" died "$2"
+  check "$1: no draft, nothing published" nothing_started
+  check "$1: header file removed" tmp_empty
+}
+TAMPER=t_desc_link scenario desc-link "" "" ""; refused_early "build desc planted as a link" "/.ci-out/desc is not a regular file"
+TAMPER=t_bad_src scenario bad-src "" "" ""; refused_early "built sha not a sha" "bad source sha"
+TAMPER=t_bad_up scenario bad-up "" "" ""; refused_early "upstream sha not a sha" "bad upstream sha"
+TAMPER=t_up_off scenario up-off "" "" ""; refused_early "upstream sha not on upstream" "$BASE is not on upstream main"
+TAMPER=t_no_bundle scenario no-bundle "" "" ""; refused_early "merge bundle missing" "/.ci-out/merge.bundle is not a regular file"
+TAMPER=t_tip scenario tip "" "" ""; refused_early "bundle tip is not the built sha" "bundle tip differs from the built sha"
+TAMPER=t_parents scenario parents "" "" ""; refused_early "built commit is not the merge of base and upstream" "merge parents differ"
+TAMPER=t_tree scenario tree "" "" ""; refused_early "merge commit with another tree" "merge tree differs"
+TAMPER=t_message scenario message "" "" ""; refused_early "merge message with a generated note" "trailer in merge message"
+TAMPER=t_zip_noprop scenario zip-noprop "" "" ""; refused_early "zip without module.prop" "zip has no module.prop at its root"
+TAMPER=t_zip_badvc scenario zip-badvc "" "" ""; refused_early "zip versionCode not a number" "built versionCode '7x' is not a number"
+LAST_JSON='{"version": ' scenario lastjson "" "" ""; refused_early "update.json on main not JSON" ".forgejo/update.json on main is not valid JSON"
+scenario floor "VERSION_CODE_FLOOR=100000" "" ""; refused_early "versionCode below the floor" "is below the floor 100000"
+RUN_PATH=$W/unzip UNZIP_FAULT=test-zip scenario zip-test "" "" ""; refused_early "zip test fails" "zip test failed"
+RUN_PATH=$W/unzip UNZIP_FAULT=no-updatejson scenario no-updatejson "" "" ""; refused_early "updateJson missing in the zip" "updateJson not set"
+scenario release-exists "" "" release-exists; refused_early "release with the tag exists" "release $TAG exists"
+scenario tag-exists "" "" tag-exists; refused_early "tag exists" "tag $TAG exists"
+
+# after the draft, before publish: the draft is deleted and main does not move
+RUN_PATH=$W/unzip UNZIP_FAULT=test-back scenario back-test "" "" ""
+check "downloaded asset fails the zip test: says why" died "downloaded asset fails zip test"
+check "downloaded asset fails the zip test: draft deleted, nothing published" draft_deleted
+check "downloaded asset fails the zip test: main not moved" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$BASE" ]
+check "downloaded asset fails the zip test: header file removed" tmp_empty
+scenario download-differs "" "" download-differs
+check "downloaded asset differs: says why" died "downloaded asset sha256 differs"
+check "downloaded asset differs: draft deleted, nothing published" draft_deleted
+check "downloaded asset differs: main not moved" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$BASE" ]
+check "downloaded asset differs: header file removed" tmp_empty
+
+# after publish: the release stays (it is public), no update.json is committed
+scenario tag-elsewhere "" "" tag-elsewhere
+check "published tag at another commit: says why" died "published tag $TAG points at $(printf '0%.0s' $(seq 40)), expected $SRC"
+check "published tag at another commit: release kept" kept_published
+check "published tag at another commit: no update.json commit" not update_committed
+check "published tag at another commit: header file removed" tmp_empty
+scenario anon-differs "" "" anon-differs
+check "anonymous download differs: says why" died "anonymous download of $SERVER_URL/$REPOSITORY/releases/download/$TAG/$ZIP_NAME differs"
+check "anonymous download differs: release kept" kept_published
+check "anonymous download differs: no update.json commit" not update_committed
+check "anonymous download differs: header file removed" tmp_empty
+NO_MERGE=1 REJECT_PUSH=1 scenario push-refused "" "" ""
+check "update.json push refused: says why" died "push of update.json failed"
+check "update.json push refused: release kept" kept_published
+check "update.json push refused: main not moved" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$BASE" ]
+check "update.json push refused: header file removed" tmp_empty
+RUN_PATH=$W/nosleep scenario stale-raw "" "" stale-raw
+check "update URL keeps the old versionCode: says why" died "$SERVER_URL/$REPOSITORY/raw/branch/main/.forgejo/update.json answers versionCode '0', expected $VC"
+check "update URL keeps the old versionCode: asked 5 times" [ "$(grep -c "^GET /$REPOSITORY/raw/branch/main/.forgejo/update.json anon$" "$S/calls")" = 5 ]
+check "update URL keeps the old versionCode: release kept" kept_published
+check "update URL keeps the old versionCode: update.json committed" update_committed
+check "update URL keeps the old versionCode: header file removed" tmp_empty
 
 exit 0
