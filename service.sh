@@ -19,6 +19,15 @@ volkey=$(conf_num VOLKEY_RESCUE 1 0 1)
 # its setup is not trusted, also when the rescue is closed during the boot
 rescue_waiting=0
 [ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
+# what runs in this boot: a module or script switched on later (in the stability window)
+# did not run, so it is left out of this boot's snapshot and is not trusted
+ran=$NL
+for m in "$MODULES_DIR"/*/; do
+  m="${m%/}"
+  [ -d "$m" ] || continue
+  [ -f "$m/disable" ] || [ -f "$m/remove" ] || ran="${ran}module:${m##*/}$NL"
+done
+ran="$ran$(list_scripts | sed 's/^/script:/')$NL"
 
 # sys.shutdown.requested is set by a reboot from the power menu; a reboot that goes
 # straight to init (adb reboot, setprop sys.powerctl) only sets sys.powerctl
@@ -142,6 +151,13 @@ rm -f "$BP_STATE/gaveup"
 # a rescue made during this boot also counts: the snapshot lacks what it switched off
 [ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
 take_snapshot "$BP_STATE/candidate"
+# only what ran in this boot (see ran above)
+if [ -f "$BP_STATE/candidate" ]; then
+  while IFS= read -r line; do
+    case "$ran" in *"$NL${line% *}$NL"*) echo "$line" ;; esac
+  done < "$BP_STATE/candidate" | cat > "$BP_STATE/candidate.tmp" &&
+    mv -f "$BP_STATE/candidate.tmp" "$BP_STATE/candidate" || rm -f "$BP_STATE/candidate" "$BP_STATE/candidate.tmp"
+fi
 bp_log "Good boot"
 refresh_desc
 

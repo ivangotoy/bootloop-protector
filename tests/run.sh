@@ -857,6 +857,37 @@ STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
 check "disable-all and restore after the good boot: the setup that ran is trusted" has "$DATA/bp.log" "Setup trusted after 1 min without problems"
 check "disable-all and restore after the good boot: the new module is trusted" has "$DATA/state/baseline" "module:example_new "
 
+# a module and a script switched on after the boot completed, before the good boot, did not run
+# in this boot: they are not trusted, and a boot loop after it is a level 1 rescue of them
+setup fork-svc-enabled-in-window
+add_mod example_mod
+run bp.sh trust-now
+add_mod example_new
+touch "$ADB/modules/example_new/disable"
+add_script example.sh
+chmod 644 "$ADB/service.d/example.sh"
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/enabled" ] && grep -q "Boot completed" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/enabled"; rm -f "\$STUB_R/data/adb/modules/example_new/disable"; chmod 755 "\$STUB_R/data/adb/service.d/example.sh"
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "switched on in the stability window: the setup that ran is trusted" sh -c 'grep -q "Setup trusted after 1 min without problems" "$1" && grep -q "^module:example_mod " "$2"' sh "$DATA/bp.log" "$DATA/state/baseline"
+check "switched on in the stability window: module and script not in the trusted setup" sh -c '! grep -q "^module:example_new \|^script:" "$1"' sh "$DATA/state/baseline"
+run bp.sh modules
+check "switched on in the stability window: module shows as new" hasx "$R/out" "example_new	Example example_new	v1	new	0"
+run bp.sh scripts
+check "switched on in the stability window: script shows as new" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	new	0"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "switched on in the stability window: a boot loop after it is a level 1 rescue of them" sh -c 'grep -q "RESCUE level 1" "$1" && [ -f "$2/modules/example_new/disable" ] && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
+
 # Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out;
 # cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
 REAL_CUT=$(command -v cut)
