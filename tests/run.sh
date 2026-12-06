@@ -113,6 +113,15 @@ echo "sync $*$c" >> "$STUB_R/calls"
 EOF
 chmod 755 "$W/bin"/*
 
+# A shell with sleep built in (mksh) would skip the sleep stub and wait for real: there the
+# scripts are sourced by a shell in which sleep is a function that runs the stub ($0 = script)
+RUN_SH=$SH
+if $SH -c 'type sleep' 2>/dev/null | grep -q builtin; then
+  printf '#!/bin/sh\nexec %s -c '"'"'sleep() { "%s/bin/sleep" "$@"; }; . "$0"'"'"' "$@"\n' "$SH" "$W" > "$W/run-sh"
+  chmod 755 "$W/run-sh"
+  RUN_SH=$W/run-sh
+fi
+
 # ---------- fake device ----------
 
 # setup NAME - fresh /data/adb with this module, its data folder and defaults
@@ -146,7 +155,11 @@ add_script() { printf '#!/system/bin/sh\n' > "$ADB/service.d/$1"; chmod 755 "$AD
 run() {
   _s=$1
   shift
-  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 120 $SH "$REPO/$_s" "$@") > "$R/out" 2>&1
+  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 120 $RUN_SH "$REPO/$_s" "$@") > "$R/out" 2>&1
+  _rc=$?
+  # a script stopped by the timeout (124 GNU, 143 busybox) did not reach its own end
+  case $_rc in 124|143) bad "$_s in ${R##*/} stopped by the 120 s timeout" ;; esac
+  return $_rc
 }
 
 # run_nofsz SCRIPT [ARGS] - like run, but every file write of the script fails (a full /data):
@@ -390,7 +403,7 @@ echo 99999999
 EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
-check "service: SystemUI gone while zygote is stopping is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while zygote is stopping is not logged" sh -c 'grep -q "Good boot" "$1" && [ -f "$2" ] && ! grep -q "SystemUI is not running" "$1"' sh "$DATA/bp.log" "$R/zygote.svc"
 check "service: SystemUI gone while zygote is stopping is no failure" not has "$DATA/bp.log" "FAILURE"
 check "service: SystemUI gone while zygote is stopping: no reboot by the module" not rebooted
 
@@ -423,7 +436,7 @@ echo 99999999
 EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
-check "service: SystemUI gone while getprop answers nothing is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while getprop answers nothing is not logged" sh -c 'grep -q "Good boot" "$1" && [ -f "$2" ] && ! grep -q "SystemUI is not running" "$1"' sh "$DATA/bp.log" "$R/zygote.svc"
 check "service: SystemUI gone while getprop answers nothing is no failure" not has "$DATA/bp.log" "FAILURE"
 
 setup svc-sysui-one-poll
@@ -440,7 +453,7 @@ echo 99999999
 EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
-check "service: SystemUI missing in one poll only is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI missing in one poll only is not logged" sh -c 'grep -q "Good boot" "$1" && [ "$(cat "$2")" -gt 3 ] && ! grep -q "SystemUI is not running" "$1"' sh "$DATA/bp.log" "$R/sysui.n"
 check "service: SystemUI missing in one poll only is no failure" not has "$DATA/bp.log" "FAILURE"
 
 setup svc-sysui-ignore-epoch
@@ -448,7 +461,7 @@ conf SYSTEMUI_MONITOR 1
 echo 1 > "$R/boot_completed"
 echo 1800000000 > "$DATA/state/sysui-ignore"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
-check "service: a 10-digit sysui-ignore time keeps SystemUI ignored" not has "$DATA/bp.log" "FAILURE"
+check "service: a 10-digit sysui-ignore time keeps SystemUI ignored" sh -c 'grep -q "Good boot" "$1" && ! grep -q "FAILURE" "$1"' sh "$DATA/bp.log"
 
 setup svc-timeout
 conf BOOT_TIMEOUT 60
