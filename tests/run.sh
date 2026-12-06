@@ -730,6 +730,7 @@ run bp.sh disable-all
 check "disable-all: module disabled" disabled example_mod
 check "disable-all: script switched off" not executable example.sh
 check "disable-all: reports the count" hasx "$R/out" "Disabled 2 item(s). Reboot to apply."
+check "disable-all: module card asks for the restore" has "$MOD/module.prop" "2 item(s) disabled (level 2). Tap Action to restore them."
 check "disable-all: no reboot" not rebooted
 run bp.sh clear-log
 check "clear-log: log holds only the clear line" sh -c '[ "$(grep -c . "$1")" = 1 ] && grep -q "Log cleared" "$1"' sh "$DATA/bp.log"
@@ -740,6 +741,24 @@ else
   rc=$?
   check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
 fi
+
+# a rescue that switched nothing off leaves no rescue waiting: the module card agrees with Action and the WebUI
+setup fork-cli-disable-all-nothing
+run bp.sh disable-all
+check "disable-all with nothing to switch off: reports 0 items" hasx "$R/out" "Disabled 0 item(s). Reboot to apply."
+check "disable-all with nothing to switch off: module card asks for no restore" not has "$MOD/module.prop" "Rescued"
+check "disable-all with nothing to switch off: module card armed" has "$MOD/module.prop" "description=🛡️ Armed"
+run action.sh
+check "disable-all with nothing to switch off: Action has nothing to restore" hasx "$R/out" "Nothing to restore - no rescue happened."
+
+setup fork-gaveup-nothing-good-boot
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "boot loop with nothing to switch off: gives up" [ -f "$DATA/state/gaveup" ]
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
+check "good boot after giving up with nothing switched off: logged" has "$DATA/bp.log" "Good boot"
+check "good boot after giving up with nothing switched off: module card armed" has "$MOD/module.prop" "description=🛡️ Armed"
 
 # ---------- .forgejo/module-ci.sh release, offline ----------
 

@@ -375,7 +375,8 @@ refresh_desc() {
     set_desc "❌ Gave up: the boot problem is not caused by modules or scripts. Check the log."
     return
   fi
-  if [ -f "$BP_STATE/last-rescue" ]; then
+  # only while something waits for Restore, like the Action button and the WebUI
+  if [ -f "$BP_STATE/last-rescue" ] && [ -s "$BP_STATE/rescue.list" ]; then
     lvl=$(grep '^level=' "$BP_STATE/last-rescue" | cut -d= -f2)
     cnt=$(grep '^count=' "$BP_STATE/last-rescue" | cut -d= -f2)
     _rt=$(grep '^time=' "$BP_STATE/last-rescue" | cut -d= -f2)
