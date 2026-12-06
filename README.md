@@ -121,7 +121,7 @@ su -c 'sh /data/adb/modules/bootloop-protector/bp.sh modules'
 # bring back what the last rescue disabled
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh restore'
 
-# trust the current setup right away
+# trust the current setup right away (refused while a rescue waits for Restore: restore first)
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh trust-now'
 
 # read the log

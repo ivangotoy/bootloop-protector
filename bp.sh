@@ -231,6 +231,11 @@ case "$1" in
     ;;
 
   trust-now)
+    # the items a rescue switched off are not in the snapshot: they would look new after the restore
+    if [ -s "$BP_STATE/rescue.list" ]; then
+      echo "A rescue is waiting for Restore. Restore first, then trust the setup."
+      exit 1
+    fi
     take_snapshot "$BP_STATE/baseline" || { echo "Could not write the trusted setup"; exit 1; }
     rm -f "$BP_STATE/candidate"
     bp_log "Current setup marked as trusted by hand"

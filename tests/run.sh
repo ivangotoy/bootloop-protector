@@ -1002,6 +1002,28 @@ else
   check "install without the installer functions: says why" hasx "$R/out" " Please install Magisk v20.4+! "
 fi
 
+# trust-now while a rescue waits for Restore: the rescued items are off and would look new after
+# the restore, so it refuses and keeps the trusted setup
+setup fork-cli-trust-now-rescue-waiting
+add_mod example_mod
+add_mod example_other
+run bp.sh trust-now
+cp "$DATA/state/baseline" "$R/baseline.before"
+touch "$ADB/modules/example_mod/disable"
+echo module:example_mod > "$DATA/state/rescue.list"
+add_mod example_new
+run bp.sh trust-now
+rc=$?
+check "trust-now while a rescue waits: refused with exit 1" [ "$rc" = 1 ]
+check "trust-now while a rescue waits: tells to restore first" hasx "$R/out" "A rescue is waiting for Restore. Restore first, then trust the setup."
+check "trust-now while a rescue waits: trusted setup unchanged, no temp copy" sh -c 'cmp -s "$1" "$2" && [ ! -e "$2.tmp" ]' sh "$R/baseline.before" "$DATA/state/baseline"
+run bp.sh restore
+run bp.sh modules
+check "trust-now while a rescue waits: restored module still trusted" hasx "$R/out" "example_mod	Example example_mod	v1	trusted	0"
+run bp.sh trust-now
+rc=$?
+check "trust-now with nothing waiting: trusts the setup" sh -c '[ "$1" = 0 ] && grep -qx "Current setup is now trusted." "$2" && grep -q "^module:example_new " "$3"' sh "$rc" "$R/out" "$DATA/state/baseline"
+
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
 if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&

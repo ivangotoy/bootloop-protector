@@ -30,6 +30,8 @@
 - A boot that started with a rescue waiting for Restore is not trusted, also when the rescue is restored or closed
   during it; before, a Restore before the trust point could make the restored modules show as new, or an updated
   module behind the rescue as trusted. The next boot is trusted as usual
+- Trust setup now (and bp.sh trust-now) is refused while a rescue waits for Restore, with a message to restore first;
+  before, it trusted a setup without the rescued items, which then looked new after the restore
 
 ## v1.5
 
