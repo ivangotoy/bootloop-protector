@@ -75,7 +75,7 @@ recovery_rescue() {
 
   for d in /data/adb/post-fs-data.d /data/adb/post-mount.d /data/adb/service.d /data/adb/boot-completed.d; do
     [ -d "$d" ] || continue
-    for s in "$d"/* "$d"/.[!.]*; do
+    for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] && [ -x "$s" ] || continue
       if clean_list "$DATA/allowed-scripts.txt" | grep -Fxq -e "${s##*/}"; then
         ui_print "- Keeping ${s##*/} (allowed)"

@@ -88,7 +88,7 @@ cmd_scripts() {
   load_lists
   for d in $SCRIPT_DIRS; do
     [ -d "$d" ] || continue
-    for s in "$d"/* "$d"/.[!.]*; do
+    for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] || continue
       n="${s##*/}"
       allow=0

@@ -755,6 +755,19 @@ else
   check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
 fi
 
+# hidden scripts, also a name that starts with two dots, are listed, trusted and switched off like the others
+setup fork-cli-hidden-scripts
+add_script .example.sh
+add_script ..example.sh
+run bp.sh scripts
+check "hidden scripts: both listed" sh -c 'grep -q "	.example.sh	" "$1" && grep -q "	..example.sh	" "$1"' sh "$R/out"
+run bp.sh trust-now
+check "hidden scripts: both in the trusted setup" sh -c 'grep -q "^script:$2/.example.sh " "$1" && grep -q "^script:$2/..example.sh " "$1"' sh "$DATA/state/baseline" "$ADB/service.d"
+run bp.sh disable-all
+check "hidden scripts: disable-all switches both off" sh -c '! [ -x "$1/.example.sh" ] && ! [ -x "$1/..example.sh" ]' sh "$ADB/service.d"
+run bp.sh restore
+check "hidden scripts: restore switches both on" sh -c '[ -x "$1/.example.sh" ] && [ -x "$1/..example.sh" ]' sh "$ADB/service.d"
+
 # a rescue that switched nothing off leaves no rescue waiting: the module card agrees with Action and the WebUI
 setup fork-cli-disable-all-nothing
 run bp.sh disable-all

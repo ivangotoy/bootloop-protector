@@ -156,7 +156,7 @@ mod_fp() {
 list_scripts() {
   for d in $SCRIPT_DIRS; do
     [ -d "$d" ] || continue
-    for s in "$d"/* "$d"/.[!.]*; do
+    for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] && [ -x "$s" ] && echo "$s"
     done
   done
