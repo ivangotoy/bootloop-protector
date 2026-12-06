@@ -844,6 +844,151 @@ STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
 check "disable-all and restore after the good boot: the setup that ran is trusted" has "$DATA/bp.log" "Setup trusted after 1 min without problems"
 check "disable-all and restore after the good boot: the new module is trusted" has "$DATA/state/baseline" "module:example_new "
 
+# Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out;
+# cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
+REAL_CUT=$(command -v cut)
+REAL_SLEEP=$(command -v sleep)
+cat > "$W/bin/getevent" <<'EOF'
+#!/bin/sh
+touch "$STUB_R/getevent.ran"
+cat "$STUB_R/getevent.out" 2>/dev/null
+EOF
+cat > "$W/bin/cut" <<EOF
+#!/bin/sh
+if [ -f "\$STUB_R/zygote.ppid" ] && [ "\$2" = -f4 ]; then
+  case "\$3" in /proc/9999999*/stat) cat "\$STUB_R/zygote.ppid"; exit 0 ;; esac
+fi
+exec "$REAL_CUT" "\$@"
+EOF
+chmod 755 "$W/bin/getevent" "$W/bin/cut"
+
+setup fork-svc-volkey
+add_mod example_mod
+conf VOLKEY_RESCUE 1
+for i in 1 2 3; do
+  printf '%s\n' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         DOWN' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         UP'
+done > "$R/getevent.out"
+# the first poll of the boot loop waits here (at most 10 s) until the key watcher has seen the presses
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+[ -e "\$STUB_R/waited" ] && exit 1
+touch "\$STUB_R/waited"
+i=0
+while [ ! -e "\$STUB_R/data/adb/bootloop-protector/state/volkey" ] && [ "\$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=\$((i + 1)); done
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "Volume Up x3 during the boot: logged" has "$DATA/bp.log" "Volume Up pressed 3 times - rescue asked by hand"
+check "Volume Up x3 during the boot: rescue by hand" has "$DATA/bp.log" "RESCUE level 2 - reason: volume keys (by hand)"
+check "Volume Up x3 during the boot: module disabled" disabled example_mod
+check "Volume Up x3 during the boot: level recorded, attempts reset" sh -c '[ "$(cat "$1/level")" = 2 ] && [ "$(cat "$1/attempts")" = 0 ]' sh "$DATA/state"
+check "Volume Up x3 during the boot: reboots" rebooted
+
+setup fork-svc-volkey-off
+add_mod example_mod
+printf '%s\n' 'KEY_VOLUMEUP DOWN' 'KEY_VOLUMEUP DOWN' 'KEY_VOLUMEUP DOWN' > "$R/getevent.out"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=8 run service.sh
+check "Volume Up rescue switched off: no key watcher" [ ! -e "$R/getevent.ran" ]
+check "Volume Up rescue switched off: good boot, no rescue" sh -c 'grep -q "Good boot" "$1" && ! grep -q RESCUE "$1"' sh "$DATA/bp.log"
+
+setup fork-svc-zygote-loop
+add_mod example_mod
+echo 1 > "$R/zygote.ppid"
+# zygote comes back with a new pid at every poll during the boot
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = zygote64 ] || exit 1
+n=$(( $(cat "$STUB_R/zygote.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/zygote.n"
+echo $((99999990 + n))
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "zygote restart during the boot: logged" has "$DATA/bp.log" "Zygote restarted (1): 99999991 -> 99999992"
+check "zygote crash loop during the boot: failure" has "$DATA/bp.log" "FAILURE: zygote crash loop (4 restarts)"
+check "zygote crash loop during the boot: module disabled" disabled example_mod
+check "zygote crash loop during the boot: reboots" rebooted
+
+setup fork-svc-zygote-child
+add_mod example_mod
+echo 500 > "$R/zygote.ppid"
+cp "$W/fork-svc-zygote-loop/pidof" "$R/pidof"
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=10 run service.sh
+check "zygote process not started by init: polled" [ "$(cat "$R/zygote.n" 2>/dev/null || echo 0)" -gt 4 ]
+check "zygote process not started by init: no restart counted" not has "$DATA/bp.log" "Zygote restarted"
+check "zygote process not started by init: no rescue, no reboot" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB" "$R/calls"
+
+setup fork-svc-soft-reboots
+add_mod example_mod
+echo 1 > "$R/boot_completed"
+echo 1 > "$R/zygote.ppid"
+# zygote keeps its pid through the boot, then gets a new one at every poll after the good boot
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = zygote64 ] || exit 1
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { echo 99999990; exit 0; }
+n=$(( $(cat "$STUB_R/zygote.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/zygote.n"
+echo $((99999990 + n))
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=14 run service.sh
+check "soft reboot after the boot: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
+check "soft reboot loop: failure" has "$DATA/bp.log" "FAILURE: soft reboot loop (4 zygote restarts in 5 min)"
+check "soft reboot loop: module disabled" disabled example_mod
+check "soft reboot loop: reboots" rebooted
+
+setup fork-svc-soft-reboot-once
+add_mod example_mod
+echo 1 > "$R/boot_completed"
+echo 1 > "$R/zygote.ppid"
+# one new zygote pid after the good boot; the clock of that poll is kept in $R/soft.t
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = zygote64 ] || exit 1
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { echo 99999990; exit 0; }
+[ -e "$STUB_R/soft.t" ] || cp "$STUB_R/clock" "$STUB_R/soft.t"
+echo 99999991
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=10 run service.sh
+check "one soft reboot: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
+check "one soft reboot: counted once" [ "$(grep -c "Soft reboot detected" "$DATA/bp.log")" = 1 ]
+check "one soft reboot: SystemUI gets 90 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/soft.t") + 90 ))" ]
+check "one soft reboot: no failure, no reboot" sh -c '! grep -q FAILURE "$1" && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls"
+
+setup fork-cli-restart-systemui
+# SystemUI at a pid above any pid_max: the kill reaches no process
+printf '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\necho 99999999\n' > "$R/pidof"
+chmod 755 "$R/pidof"
+run bp.sh restart-systemui
+check "restart-systemui: says so" hasx "$R/out" "SystemUI restarted."
+check "restart-systemui: SystemUI ignored for the next 30 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/clock") + 30 ))" ]
+check "restart-systemui: logged" has "$DATA/bp.log" "SystemUI restart asked by hand"
+
+# update-binary refusals: they test the real /data/adb, so they only run where it does not exist;
+# mount is a stub that does nothing
+printf '#!/bin/sh\necho "mount $*" >> "$STUB_R/calls"\nexit 1\n' > "$W/bin/mount"
+chmod 755 "$W/bin/mount"
+if [ -e /data/adb ]; then
+  skip "update-binary refusals (this host has /data/adb)"
+else
+  setup fork-ub-recovery-no-data
+  (cd "$R" && PATH="$W/bin:$PATH" STUB_R="$R" timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
+  rc=$?
+  check "recovery flash without /data/adb: exits 1" [ "$rc" = 1 ]
+  check "recovery flash without /data/adb: says why" hasx "$R/out" "ui_print ! /data/adb is not reachable. Is /data decrypted?"
+  check "recovery flash without /data/adb: tried to mount /data" hasx "$R/calls" "mount /data"
+  setup fork-ub-manager-no-magisk
+  (cd "$R" && PATH="$W/bin:$PATH" STUB_R="$R" BOOTMODE=true timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
+  rc=$?
+  check "install without the installer functions: exits 1" [ "$rc" = 1 ]
+  check "install without the installer functions: says why" hasx "$R/out" " Please install Magisk v20.4+! "
+fi
+
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
 if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
