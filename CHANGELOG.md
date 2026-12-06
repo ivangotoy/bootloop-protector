@@ -23,6 +23,14 @@
 - A reboot started with adb reboot is no longer logged as "SystemUI is not running", and a slow shutdown can no longer be taken for a SystemUI failure
 - Help and README: a rescue waiting for Restore is not undone by uninstalling; restore first
 
+### Fork fixes
+
+- The module card no longer says "Rescued: 0 item(s) disabled. Tap Action to restore them" after a rescue
+  that switched nothing off; it shows the rescue only while items wait for Restore, like the Action button and the WebUI
+- A boot that started with a rescue waiting for Restore is not trusted, also when the rescue is restored or closed
+  during it; before, a Restore before the trust point could make the restored modules show as new, or an updated
+  module behind the rescue as trusted. The next boot is trusted as usual
+
 ## v1.5
 
 - Help: the Log section is in the contents now, so a tap takes you straight to it
