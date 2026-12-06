@@ -15,6 +15,10 @@ zmax=$(conf_num ZYGOTE_MAX_RESTARTS 4 2 20)
 monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)
 trust_min=$(conf_num TRUST_MINUTES 10 1 120)
 volkey=$(conf_num VOLKEY_RESCUE 1 0 1)
+# a boot that started with a rescue waiting for Restore ran without the rescued items:
+# its setup is not trusted, also when the rescue is closed during the boot
+rescue_waiting=0
+[ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
 
 # sys.shutdown.requested is set by a reboot from the power menu; a reboot that goes
 # straight to init (adb reboot, setprop sys.powerctl) only sets sys.powerctl
@@ -135,6 +139,8 @@ done
 state_set attempts 0
 state_set level 0
 rm -f "$BP_STATE/gaveup"
+# a rescue made during this boot also counts: the snapshot lacks what it switched off
+[ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
 take_snapshot "$BP_STATE/candidate"
 bp_log "Good boot"
 refresh_desc
@@ -158,6 +164,9 @@ while :; do
       # Modules are switched off by a rescue - this is not the real setup
       rm -f "$BP_STATE/candidate"
       bp_log "Not trusting this setup - a rescue is waiting for Restore"
+    elif [ "$rescue_waiting" = 1 ]; then
+      rm -f "$BP_STATE/candidate"
+      bp_log "Not trusting this setup - it ran with a rescue waiting for Restore"
     else
       mv -f "$BP_STATE/candidate" "$BP_STATE/baseline" &&
       bp_log "Setup trusted after $trust_min min without problems"

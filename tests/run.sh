@@ -760,6 +760,90 @@ STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
 check "good boot after giving up with nothing switched off: logged" has "$DATA/bp.log" "Good boot"
 check "good boot after giving up with nothing switched off: module card armed" has "$MOD/module.prop" "description=🛡️ Armed"
 
+# a boot that started with a rescue waiting for Restore is not trusted, also when the rescue is
+# closed during it. restore_case NAME TRIGGER SCRIPT VERSION [ARG]: example_mod (trusted at v1, now
+# VERSION) was switched off by a rescue; SCRIPT ARG runs once TRIGGER is in the log
+restore_case() {
+  setup "$1"
+  add_mod example_mod
+  add_mod example_other
+  run bp.sh trust-now
+  add_mod example_mod "$4"
+  touch "$ADB/modules/example_mod/disable"
+  echo module:example_mod > "$DATA/state/rescue.list"
+  printf 'time=1700000000\nlevel=1\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+  conf TRUST_MINUTES 1
+  echo 1 > "$R/boot_completed"
+  cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/closed" ] && grep -q "$2" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/closed"
+  $SH "$REPO/$3" $5 > "\$STUB_R/closed.out" 2>&1
+fi
+exit 1
+EOF
+  chmod 755 "$R/pidof"
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+}
+restore_case fork-svc-restore-before-trust "Good boot" action.sh v1
+check "restore after the good boot: the Action button restored the module" hasx "$R/closed.out" "Re-enabled 1 item(s). Reboot to apply."
+check "restore after the good boot: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+run bp.sh modules
+check "restore after the good boot: restored module stays trusted" hasx "$R/out" "example_mod	Example example_mod	v1	trusted	0"
+restore_case fork-svc-restore-before-good-boot "Boot completed" action.sh v2
+check "restore before the good boot: the Action button restored the module" hasx "$R/closed.out" "Re-enabled 1 item(s). Reboot to apply."
+check "restore before the good boot: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+run bp.sh modules
+check "restore before the good boot: the updated module that did not run stays UPDATED" hasx "$R/out" "example_mod	Example example_mod	v2	changed	0"
+restore_case fork-svc-dismiss-before-trust "Good boot" bp.sh v1 dismiss
+check "rescue closed during the boot: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+check "rescue closed during the boot: rescued module stays disabled" disabled example_mod
+
+# Disable all before the good boot, Restore after it: this boot's snapshot lacks modules that ran
+setup fork-svc-disable-all-restore
+add_mod example_mod
+add_mod example_other
+run bp.sh trust-now
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+L="\$STUB_R/data/adb/bootloop-protector/bp.log"
+if [ ! -e "\$STUB_R/disabled" ] && grep -q "Boot completed" "\$L"; then
+  touch "\$STUB_R/disabled"; $SH "$REPO/bp.sh" disable-all > /dev/null 2>&1
+elif [ ! -e "\$STUB_R/restored" ] && grep -q "Good boot" "\$L"; then
+  touch "\$STUB_R/restored"; $SH "$REPO/action.sh" > "\$STUB_R/closed.out" 2>&1
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "disable-all before the good boot, restore after it: restored" hasx "$R/closed.out" "Re-enabled 2 item(s). Reboot to apply."
+check "disable-all before the good boot, restore after it: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+run bp.sh modules
+check "disable-all before the good boot, restore after it: modules stay trusted" sh -c 'grep -q "^example_mod	.*	trusted	0$" "$1" && grep -q "^example_other	.*	trusted	0$" "$1"' sh "$R/out"
+
+setup fork-svc-disable-all-restore-after
+add_mod example_mod
+run bp.sh trust-now
+add_mod example_new
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/restored" ] && grep -q "Good boot" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/restored"; $SH "$REPO/bp.sh" disable-all > /dev/null 2>&1; $SH "$REPO/action.sh" > /dev/null 2>&1
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "disable-all and restore after the good boot: the setup that ran is trusted" has "$DATA/bp.log" "Setup trusted after 1 min without problems"
+check "disable-all and restore after the good boot: the new module is trusted" has "$DATA/state/baseline" "module:example_new "
+
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
 if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
