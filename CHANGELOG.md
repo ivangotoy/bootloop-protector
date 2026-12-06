@@ -32,6 +32,15 @@
   module behind the rescue as trusted. The next boot is trusted as usual
 - Trust setup now (and bp.sh trust-now) is refused while a rescue waits for Restore, with a message to restore first;
   before, it trusted a setup without the rescued items, which then looked new after the restore
+- A module switched on in the root manager, or a general script made executable, in the minute between
+  "Boot completed" and "Good boot" did not run in that boot and is no longer trusted with it; before, it became
+  trusted, and a boot loop it caused found nothing new for level 1 and switched off everything at level 2
+- General scripts whose name starts with two dots (..name) are listed, trusted and switched off by level 2 and
+  Disable all like the other scripts; before, they were skipped and kept running
+- WebUI: a command that fails or gets no answer in time is shown as an error; before, an action showed nothing,
+  a Never disable or setting switch stayed on a value that was not saved, and a failed first read stopped the
+  page from refreshing. A setting step that could not be saved shows the saved value again
+- Help: the module badges table also lists REMOVING, NOT EXECUTABLE and PROTECTOR
 
 ## v1.5
 
