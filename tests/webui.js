@@ -1,0 +1,140 @@
+// WebUI script of webroot/index.html under node, with a fake page and a fake bp.sh.
+//   node tests/webui.js webroot/index.html      (tests/run.sh calls it; prints ok/FAIL lines)
+// Covers what the user sees when a bp.sh call fails: the root bridge throws or the
+// command does not answer in time (the promise rejects).
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const code = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
+
+function el(id) {
+  const cls = new Set();
+  return {
+    id, textContent: '', innerHTML: '', className: '', style: {}, dataset: {}, checked: false,
+    classList: {
+      add: (c) => cls.add(c), remove: (...c) => c.forEach((x) => cls.delete(x)),
+      contains: (c) => cls.has(c), toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)),
+    },
+    querySelector: () => null,
+  };
+}
+
+// page(ANSWERS): a fresh page; ANSWERS maps a bp.sh command to its answer, or to an
+// Error that the call rejects with
+function page(answers) {
+  const els = {}, toasts = [], intervals = [], unhandled = [];
+  const ctx = {
+    console, Promise, Date, String, Math, JSON, Error, Uint8Array,
+    window: {}, sessionStorage: { getItem: () => null, setItem() {} },
+    navigator: {}, history: {}, location: {},
+    setTimeout: (f) => { setImmediate(f); return 0; }, clearTimeout() {},
+    setInterval: (f, ms) => { intervals.push(ms); return 0; },
+    document: {
+      hidden: false, body: el('body'),
+      getElementById: (id) => (els[id] = els[id] || el(id)),
+      querySelectorAll: () => [], addEventListener() {}, createElement: () => el('x'),
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(code, ctx);
+  ctx.toast = (m, t) => toasts.push([t || '', String(m)]);
+  ctx.hasBridge = () => true;
+  ctx.detectExecMode = async () => 'callback';
+  ctx.bp = (args) => {
+    const cmd = String(args).split(' ')[0], a = answers[cmd];
+    if (a instanceof Error) return Promise.reject(a);
+    return Promise.resolve(a == null ? '' : a);
+  };
+  const onRej = (e) => unhandled.push(String((e && e.message) || e));
+  return { ctx, els, toasts, intervals, unhandled, onRej };
+}
+const settle = () => new Promise((r) => setTimeout(r, 50));
+const lost = () => new Error('exec timeout');
+let failed = 0;
+function check(name, ok) { if (ok) console.log('ok   ' + name); else { failed++; console.log('FAIL ' + name); } }
+const errToast = (p) => p.toasts.length > 0 && p.toasts.every((t) => t[0] === 'err') && p.toasts.some((t) => /exec timeout/.test(t[1]));
+
+async function run(name, answers, body) {
+  const p = page(answers);
+  process.on('unhandledRejection', p.onRej);
+  try { await body(p); } catch (e) { p.unhandled.push('thrown: ' + e.message); }
+  await settle();
+  process.removeListener('unhandledRejection', p.onRej);
+  return p;
+}
+
+(async () => {
+  const STATUS = 'now=1700000000\nversion=v1\n';
+
+  let p = await run('act', { status: STATUS, 'disable-all': lost(), modules: lost(), scripts: lost() }, async (p) => {
+    p.ctx.act(el('btn'), 'disable-all', 90000);
+  });
+  check('webui action without an answer: shown as an error', errToast(p));
+  check('webui action without an answer: no unhandled rejection', p.unhandled.length === 0);
+  check('webui action without an answer: the next action is not blocked', vm.runInContext('BUSY', p.ctx) === false);
+
+  p = await run('toggle', { 'allow-module': lost(), modules: 'example_mod\tExample\tv1\tnew\t0\n', scripts: '' }, async (p) => {
+    const c = el('card'), box = el('box');
+    box.checked = true; box.dataset = { kind: 'module', key: 'example_mod' }; box.closest = () => c;
+    p.box = box; p.card = c;
+    await p.ctx.toggleAllow(box);
+  });
+  check('webui Never disable without an answer: switch back off, error shown', p.box.checked === false && errToast(p));
+  check('webui Never disable without an answer: card not left loading', !p.card.classList.contains('loading'));
+  check('webui Never disable without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  p = await run('set-toggle', { 'set-conf': lost(), status: STATUS }, async (p) => {
+    const box = el('box'); box.checked = false; p.box = box;
+    await p.ctx.setToggle('SYSTEMUI_MONITOR', box);
+  });
+  check('webui setting switch without an answer: switch back on, error shown', p.box.checked === true && errToast(p));
+  check('webui setting switch without an answer: card not left loading', !p.els['set-SYSTEMUI_MONITOR'].classList.contains('loading'));
+  check('webui setting switch without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  for (const [what, ans] of [['refused', 'Could not write config'], ['without an answer', lost()]]) {
+    p = await run('step', { conf: 'BOOT_TIMEOUT=180\n', 'set-conf': ans, status: STATUS }, async (p) => {
+      await p.ctx.loadSettings();
+      p.ctx.step('BOOT_TIMEOUT', 1);
+      await settle();
+    });
+    // the settings are drawn again from the config: the stepper holds and shows the saved value
+    check('webui stepper, save ' + what + ': shows the saved value again',
+      vm.runInContext('CONF.BOOT_TIMEOUT', p.ctx) === '180' && p.els.setDetect.innerHTML.includes('id="val-BOOT_TIMEOUT">180 s<'));
+    check('webui stepper, save ' + what + ': no unhandled rejection', p.unhandled.length === 0);
+  }
+
+  p = await run('init', { status: STATUS, conf: lost(), modules: lost(), scripts: lost() }, async (p) => {
+    await p.ctx.init();
+  });
+  check('webui start, settings and module list without an answer: page keeps refreshing', p.intervals.length === 2);
+  check('webui start, settings and module list without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  p = await run('save-log', { 'save-log': lost() }, async (p) => { await p.ctx.saveLog(el('btn')); });
+  check('webui save log without an answer: shown as an error', errToast(p));
+  check('webui save log without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  p = await run('clear-log', { 'clear-log': lost(), log: '', status: STATUS }, async (p) => {
+    const b = el('btn'); b.classList.add('arm'); b._label = '';
+    await p.ctx.clearLog(b);
+  });
+  check('webui clear log without an answer: shown as an error, not as cleared', errToast(p));
+  check('webui clear log without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  const rescue = { 'rescue-list': lost() };
+  p = await run('rescue', rescue, async (p) => {
+    const st = { rescue_items: '1', rescue_time: '1700000000', rescue_level: '1', rescue_reason: 'example' };
+    await p.ctx.renderRescue(st);
+    rescue['rescue-list'] = 'module:example_mod\n';
+    await p.ctx.renderRescue(st);
+  });
+  check('webui rescue items without an answer: asked again at the next refresh', String((p.els.rescueItems || {}).innerHTML).includes('example_mod'));
+  check('webui rescue items without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  p = await run('log', { log: lost() }, async (p) => { await p.ctx.loadLog(); });
+  check('webui log without an answer: shown as an error', errToast(p));
+  check('webui log without an answer: no unhandled rejection', p.unhandled.length === 0);
+
+  process.exit(failed ? 1 : 0);
+})();

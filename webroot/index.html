@@ -428,6 +428,8 @@ async function act(btn, cmd, ms, okRe) {
     var out = (await bp(cmd, ms || 60000)).trim();
     var last = out.split('\n').pop() || 'Done';
     toast(last, okRe && !okRe.test(last) ? 'err' : 'ok');
+  } catch (e) {
+    toast('Failed: ' + (e.message || e), 'err');
   } finally {
     if (btn) btn.classList.remove('working');
     BUSY = false; document.body.classList.remove('locked');
@@ -562,7 +564,8 @@ async function renderRescue(st) {
   var key = st.rescue_time + '/' + items;
   if (key === _rescueKey) return;
   _rescueKey = key;
-  var list = await bp('rescue-list');
+  var list;
+  try { list = await bp('rescue-list'); } catch (e) { _rescueKey = ''; return; }
   $('rescueItems').innerHTML = (list || '').split('\n').filter(Boolean).map(function (l) {
     var v = l.indexOf('script:') === 0 ? l.slice(7).split('/').pop() + ' (script)' : l.replace(/^module:/, '');
     return '<span>' + esc(v) + '</span>';
@@ -601,7 +604,8 @@ function card(kind, key, name, sub, state, allow) {
 // Modules and scripts are read in parallel; a second call while one runs is skipped
 var _modsRun = null;
 function loadModules() {
-  if (!_modsRun) _modsRun = _loadModules().finally(function () { _modsRun = null; });
+  if (!_modsRun) _modsRun = _loadModules().catch(function (e) { toast('Module list failed: ' + (e.message || e), 'err'); })
+    .finally(function () { _modsRun = null; });
   return _modsRun;
 }
 async function _loadModules() {
@@ -630,7 +634,9 @@ async function _loadModules() {
 async function toggleAllow(el) {
   var c = el.closest('.card'), on = el.checked ? 1 : 0;
   c.classList.add('loading');
-  var out = (await bp((el.dataset.kind === 'script' ? 'allow-script ' : 'allow-module ') + q(el.dataset.key) + ' ' + on)).trim();
+  var out;
+  try { out = (await bp((el.dataset.kind === 'script' ? 'allow-script ' : 'allow-module ') + q(el.dataset.key) + ' ' + on)).trim(); }
+  catch (e) { out = 'Failed: ' + (e.message || e); }
   c.classList.remove('loading');
   if (out !== 'ok') { el.checked = !el.checked; toast(out || 'Failed', 'err'); return; }
   toast(on ? el.dataset.key + ' will never be disabled' : el.dataset.key + ' can be disabled by a rescue', 'ok');
@@ -671,13 +677,14 @@ function settingCard(s) {
     '<div class="card-key wrap">' + esc(s.hint) + '</div></div>' + right + '</div>';
 }
 async function loadSettings() {
-  CONF = parseKV(await bp('conf'));
+  try { CONF = parseKV(await bp('conf')); } catch (e) { toast('Settings failed: ' + (e.message || e), 'err'); return; }
   $('setDetect').innerHTML = SETTINGS.filter(function (s) { return s.grp === 'detect'; }).map(settingCard).join('');
   $('setWatch').innerHTML = SETTINGS.filter(function (s) { return s.grp === 'watch'; }).map(settingCard).join('');
 }
 async function saveSetting(key, value) {
   var c = $('set-' + key); c.classList.add('loading');
-  var out = (await bp('set-conf ' + key + ' ' + value)).trim();
+  var out;
+  try { out = (await bp('set-conf ' + key + ' ' + value)).trim(); } catch (e) { out = 'Failed: ' + (e.message || e); }
   c.classList.remove('loading');
   if (out !== 'ok') { toast(out || 'Failed', 'err'); return false; }
   CONF[key] = String(value); toast('Saved - applies from the next boot', 'ok');
@@ -691,7 +698,8 @@ function step(key, dir) {
   var nv = s.steps[i]; if (nv === cur) return;
   CONF[key] = String(nv); $('val-' + key).textContent = s.fmt(nv);
   clearTimeout(stepTimers[key]);
-  stepTimers[key] = setTimeout(function () { saveSetting(key, nv).then(loadStatus); }, 700);
+  // a save that failed shows the saved settings again
+  stepTimers[key] = setTimeout(function () { saveSetting(key, nv).then(function (ok) { return ok ? loadStatus() : loadSettings(); }); }, 700);
 }
 async function setToggle(key, el) { if (!await saveSetting(key, el.checked ? 1 : 0)) el.checked = !el.checked; loadStatus(); }
 
@@ -744,7 +752,7 @@ async function loadLog(auto) {
     var text = await bp('log', 20000);
     if (auto && text === LOG_TEXT) return;   // nothing new - do not touch the page
     LOG_TEXT = text; renderLog(!!auto);
-  })().finally(function () { _logRun = null; });
+  })().catch(function (e) { toast('Log failed: ' + (e.message || e), 'err'); }).finally(function () { _logRun = null; });
   return _logRun;
 }
 // execCommand works in every root manager WebView; the Clipboard API is the backup
@@ -772,11 +780,14 @@ async function saveLog(b) {
   try {
     var out = (await bp('save-log', 60000)).trim().split('\n').pop();
     toast(out || 'Save failed', /^Saved/.test(out) ? 'ok' : 'err');
+  } catch (e) {
+    toast('Save failed: ' + (e.message || e), 'err');
   } finally { b.classList.remove('working'); }
 }
 async function clearLog(b) {
   if (!armed(b, 'sure?')) return;
-  await bp('clear-log'); await loadLog(); toast('Log cleared', 'ok'); loadStatus();
+  try { await bp('clear-log'); } catch (e) { toast('Clear failed: ' + (e.message || e), 'err'); return; }
+  await loadLog(); toast('Log cleared', 'ok'); loadStatus();
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────

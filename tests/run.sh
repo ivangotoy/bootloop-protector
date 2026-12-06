@@ -5,6 +5,7 @@
 # fake /data/adb (BP_ROOT, see common.sh) with stub Android commands.
 # BP_TEST_SH picks the shell that runs the module scripts (default: sh).
 # tests/module-ci-release.sh runs .forgejo/module-ci.sh release against a fake forge.
+# tests/webui.js runs the WebUI script of webroot/index.html under node (skipped without node).
 # tests/ is not part of the module zip (.forgejo/module-ci.conf lists what is packed).
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -1084,6 +1085,22 @@ if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
   if [ "$mrc" != 0 ]; then bad "module-ci release harness exited $mrc"; tail -n 5 "$W/mci.out"; fi
 else
   skip "module-ci release harness (needs bash, python3, git and curl)"
+fi
+
+# ---------- WebUI script under node ----------
+
+if command -v node >/dev/null 2>&1; then
+  node "$REPO/tests/webui.js" "$REPO/webroot/index.html" > "$W/webui.out" 2>&1
+  wrc=$?
+  while IFS= read -r l; do
+    case "$l" in
+      "ok   "*) ok "${l#ok   }" ;;
+      "FAIL "*) bad "${l#FAIL }" ;;
+    esac
+  done < "$W/webui.out"
+  if [ "$wrc" != 0 ] && ! grep -q '^FAIL ' "$W/webui.out"; then bad "WebUI checks exited $wrc"; tail -n 5 "$W/webui.out"; fi
+else
+  skip "WebUI checks (no node)"
 fi
 
 # ---------- workflow ----------
