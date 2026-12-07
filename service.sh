@@ -28,6 +28,10 @@ for m in "$MODULES_DIR"/*/; do
   [ -f "$m/disable" ] || [ -f "$m/remove" ] || ran="${ran}module:${m##*/}$NL"
 done
 ran="$ran$(list_scripts | sed 's/^/script:/')$NL"
+# kept for bp.sh trust-now under this boot's id (a record of an older boot does not count);
+# a record that cannot be written is removed, so trust-now refuses instead of guessing
+{ echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf '%s' "$ran" | grep -v '^$'; } | cat > "$BP_STATE/ran.tmp" &&
+  mv -f "$BP_STATE/ran.tmp" "$BP_STATE/ran" || rm -f "$BP_STATE/ran" "$BP_STATE/ran.tmp"
 
 # sys.shutdown.requested is set by a reboot from the power menu; a reboot that goes
 # straight to init (adb reboot, setprop sys.powerctl) only sets sys.powerctl

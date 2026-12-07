@@ -236,11 +236,28 @@ case "$1" in
       echo "A rescue is waiting for Restore. Restore first, then trust the setup."
       exit 1
     fi
-    take_snapshot "$BP_STATE/baseline" || { echo "Could not write the trusted setup"; exit 1; }
-    rm -f "$BP_STATE/candidate"
-    bp_log "Current setup marked as trusted by hand"
+    # only what ran in this boot: service.sh records it at the start of every boot (state/ran);
+    # without a record of this boot nothing is trusted
+    if [ "$(head -n 1 "$BP_STATE/ran" 2>/dev/null)" != "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then
+      echo "No record of what runs in this boot. Reboot, then trust the setup."
+      exit 1
+    fi
+    RAN="$NL$(cat "$BP_STATE/ran")$NL"
+    take_snapshot "$BP_STATE/trust" || { echo "Could not write the trusted setup"; exit 1; }
+    while IFS= read -r line; do
+      case "$RAN" in *"$NL${line% *}$NL"*) echo "$line" ;; esac
+    done < "$BP_STATE/trust" | cat > "$BP_STATE/baseline.tmp" &&
+      late=$(( $(wc -l < "$BP_STATE/trust") - $(wc -l < "$BP_STATE/baseline.tmp") )) &&
+      mv -f "$BP_STATE/baseline.tmp" "$BP_STATE/baseline" ||
+      { rm -f "$BP_STATE/baseline.tmp" "$BP_STATE/trust"; echo "Could not write the trusted setup"; exit 1; }
+    rm -f "$BP_STATE/trust" "$BP_STATE/candidate"
+    bp_log "Current setup marked as trusted by hand ($late item(s) switched on since the boot left out)"
     refresh_desc
-    echo "Current setup is now trusted."
+    if [ "$late" = 0 ]; then
+      echo "Current setup is now trusted."
+    else
+      echo "Current setup is now trusted, except $late item(s) switched on since the boot: they did not run yet and stay new."
+    fi
     ;;
 
   restart-systemui)

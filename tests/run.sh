@@ -152,6 +152,22 @@ add_mod() {
 
 add_script() { printf '#!/system/bin/sh\n' > "$ADB/service.d/$1"; chmod 755 "$ADB/service.d/$1"; }
 
+# ran_record - what service.sh records at the start of a boot (state/ran): this boot's id and every
+# module and script switched on now; trust - that record, then bp.sh trust-now
+ran_record() {
+  {
+    echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    for _m in "$ADB"/modules/*/; do
+      _m=${_m%/}
+      [ -f "$_m/disable" ] || [ -f "$_m/remove" ] || echo "module:${_m##*/}"
+    done
+    for _s in "$ADB"/service.d/* "$ADB"/service.d/.[!.]* "$ADB"/service.d/..?*; do
+      [ -f "$_s" ] && [ -x "$_s" ] && echo "script:$_s"
+    done
+  } > "$DATA/state/ran"
+}
+trust() { ran_record; run bp.sh trust-now; }
+
 # run SCRIPT [ARGS] - the real script from the repo, output in $R/out
 run() {
   _s=$1
@@ -280,7 +296,7 @@ check "never-disable script named -x.sh kept by a rescue" executable -x.sh
 setup pfd-level1
 add_mod example_a
 add_mod example_b
-run bp.sh trust-now
+trust
 check "trust-now: trusted setup recorded" [ -s "$DATA/state/baseline" ]
 add_mod example_new
 add_mod example_b v2
@@ -301,7 +317,7 @@ check "restore: modules enabled again" not disabled example_new
 check "restore: rescue list closed" [ ! -f "$DATA/state/rescue.list" ]
 
 setup pfd-empty-baseline
-run bp.sh trust-now
+trust
 add_mod example_new
 add_mod example_other
 echo example_other >> "$DATA/allowed-modules.txt"
@@ -615,9 +631,10 @@ check "set-conf, new setting cannot be appended: failure reported, no ok" sh -c 
 
 setup cli-trust-write-fails
 add_mod example_a
-run bp.sh trust-now
+trust
 cp "$DATA/state/baseline" "$R/baseline.before"
 add_mod example_new
+ran_record
 run_nofsz bp.sh trust-now
 check "trust-now, snapshot cannot be written: trusted setup unchanged" cmp -s "$R/baseline.before" "$DATA/state/baseline"
 check "trust-now, snapshot cannot be written: no temp copy left" [ ! -e "$DATA/state/baseline.tmp" ]
@@ -645,7 +662,7 @@ check "post-fs-data after giving up: no reboot" not rebooted
 
 setup fork-pfd-level1-unchanged
 add_mod example_a
-run bp.sh trust-now
+trust
 echo 3 > "$DATA/state/attempts"
 run post-fs-data.sh
 check "level 1 with nothing changed: goes to level 2" has "$DATA/bp.log" "Nothing changed since the trusted setup - going to level 2"
@@ -655,7 +672,7 @@ check "level 1 with nothing changed: reboots" rebooted
 
 setup fork-pfd-level1-all-kept
 add_mod example_a
-run bp.sh trust-now
+trust
 add_mod example_new
 echo example_new >> "$DATA/allowed-modules.txt"
 echo 3 > "$DATA/state/attempts"
@@ -762,7 +779,7 @@ add_script .example.sh
 add_script ..example.sh
 run bp.sh scripts
 check "hidden scripts: both listed" sh -c 'grep -q "	.example.sh	" "$1" && grep -q "	..example.sh	" "$1"' sh "$R/out"
-run bp.sh trust-now
+trust
 check "hidden scripts: both in the trusted setup" sh -c 'grep -q "^script:$2/.example.sh " "$1" && grep -q "^script:$2/..example.sh " "$1"' sh "$DATA/state/baseline" "$ADB/service.d"
 run bp.sh disable-all
 check "hidden scripts: disable-all switches both off" sh -c '! [ -x "$1/.example.sh" ] && ! [ -x "$1/..example.sh" ]' sh "$ADB/service.d"
@@ -794,7 +811,7 @@ restore_case() {
   setup "$1"
   add_mod example_mod
   add_mod example_other
-  run bp.sh trust-now
+  trust
   add_mod example_mod "$4"
   touch "$ADB/modules/example_mod/disable"
   echo module:example_mod > "$DATA/state/rescue.list"
@@ -831,7 +848,7 @@ check "rescue closed during the boot: rescued module stays disabled" disabled ex
 setup fork-svc-disable-all-restore
 add_mod example_mod
 add_mod example_other
-run bp.sh trust-now
+trust
 conf TRUST_MINUTES 1
 echo 1 > "$R/boot_completed"
 cat > "$R/pidof" <<EOF
@@ -854,7 +871,7 @@ check "disable-all before the good boot, restore after it: modules stay trusted"
 
 setup fork-svc-disable-all-restore-after
 add_mod example_mod
-run bp.sh trust-now
+trust
 add_mod example_new
 conf TRUST_MINUTES 1
 echo 1 > "$R/boot_completed"
@@ -875,7 +892,7 @@ check "disable-all and restore after the good boot: the new module is trusted" h
 # in this boot: they are not trusted, and a boot loop after it is a level 1 rescue of them
 setup fork-svc-enabled-in-window
 add_mod example_mod
-run bp.sh trust-now
+trust
 add_mod example_new
 touch "$ADB/modules/example_new/disable"
 add_script example.sh
@@ -1052,7 +1069,7 @@ fi
 setup fork-cli-trust-now-rescue-waiting
 add_mod example_mod
 add_mod example_other
-run bp.sh trust-now
+trust
 cp "$DATA/state/baseline" "$R/baseline.before"
 touch "$ADB/modules/example_mod/disable"
 echo module:example_mod > "$DATA/state/rescue.list"
@@ -1065,9 +1082,50 @@ check "trust-now while a rescue waits: trusted setup unchanged, no temp copy" sh
 run bp.sh restore
 run bp.sh modules
 check "trust-now while a rescue waits: restored module still trusted" hasx "$R/out" "example_mod	Example example_mod	v1	trusted	0"
-run bp.sh trust-now
+trust
 rc=$?
 check "trust-now with nothing waiting: trusts the setup" sh -c '[ "$1" = 0 ] && grep -qx "Current setup is now trusted." "$2" && grep -q "^module:example_new " "$3"' sh "$rc" "$R/out" "$DATA/state/baseline"
+
+# trust-now trusts only what ran in this boot: service.sh records it at its start (state/ran)
+setup fork-cli-trust-now-ran
+add_mod example_mod
+add_mod example_new
+touch "$ADB/modules/example_new/disable"
+add_script example.sh
+add_script late.sh
+chmod 644 "$ADB/service.d/late.sh"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
+check "service.sh start: records this boot and what runs" sh -c '[ "$(head -n 1 "$1")" = "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && grep -qx "module:example_mod" "$1" && grep -qx "script:$2/example.sh" "$1" && ! grep -q "example_new\|late.sh" "$1"' sh "$DATA/state/ran" "$ADB/service.d"
+check "service.sh start: no temp copy of the record left" [ ! -e "$DATA/state/ran.tmp" ]
+rm -f "$ADB/modules/example_new/disable"
+chmod 755 "$ADB/service.d/late.sh"
+run bp.sh trust-now
+rc=$?
+check "trust-now: the module and script that ran are trusted" sh -c '[ "$1" = 0 ] && grep -q "^module:example_mod " "$2" && grep -q "^script:$3/example.sh " "$2"' sh "$rc" "$DATA/state/baseline" "$ADB/service.d"
+check "trust-now: module and script switched on since the boot are not trusted" sh -c '! grep -q "^module:example_new \|^script:$2/late.sh " "$1"' sh "$DATA/state/baseline" "$ADB/service.d"
+check "trust-now: says what it left out" hasx "$R/out" "Current setup is now trusted, except 2 item(s) switched on since the boot: they did not run yet and stay new."
+check "trust-now: no temp copies left" sh -c '[ ! -e "$1/baseline.tmp" ] && [ ! -e "$1/trust" ] && [ ! -e "$1/trust.tmp" ]' sh "$DATA/state"
+run bp.sh modules
+check "trust-now: module switched on since the boot shows as new" hasx "$R/out" "example_new	Example example_new	v1	new	0"
+cp "$DATA/state/baseline" "$R/baseline.before"
+for c in missing empty other-boot; do
+  case $c in
+    missing) rm -f "$DATA/state/ran" ;;
+    empty) : > "$DATA/state/ran" ;;
+    other-boot) printf 'boot:example-older-boot\nmodule:example_mod\nmodule:example_new\n' > "$DATA/state/ran" ;;
+  esac
+  run bp.sh trust-now
+  rc=$?
+  check "trust-now, record of this boot $c: refused, trusted setup unchanged" sh -c '[ "$1" = 1 ] && grep -qx "No record of what runs in this boot. Reboot, then trust the setup." "$2" && cmp -s "$3" "$4" && [ ! -e "$4.tmp" ]' sh "$rc" "$R/out" "$R/baseline.before" "$DATA/state/baseline"
+done
+# the record cannot be written (temp copy blocked): no stale or partial record stays, trust-now refuses
+printf 'boot:%s\nmodule:example_new\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" > "$DATA/state/ran"
+mkdir "$DATA/state/ran.tmp"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
+check "service.sh start, record cannot be written: no record left" [ ! -e "$DATA/state/ran" ]
+run bp.sh trust-now
+check "service.sh start, record cannot be written: trust-now refuses" sh -c '[ "$1" = 1 ] && cmp -s "$2" "$3"' sh "$?" "$R/baseline.before" "$DATA/state/baseline"
 
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
