@@ -1119,6 +1119,19 @@ for c in missing empty other-boot; do
   rc=$?
   check "trust-now, record of this boot $c: refused, trusted setup unchanged" sh -c '[ "$1" = 1 ] && grep -qx "No record of what runs in this boot. Reboot, then trust the setup." "$2" && cmp -s "$3" "$4" && [ ! -e "$4.tmp" ]' sh "$rc" "$R/out" "$R/baseline.before" "$DATA/state/baseline"
 done
+# an unreadable boot id cannot tell this boot's record from an older one: refused
+REAL_CAT=$(command -v cat)
+cat > "$W/bin/cat" <<EOF
+#!/bin/sh
+[ -f "\$STUB_R/no-boot-id" ] && [ "\$1" = /proc/sys/kernel/random/boot_id ] && exit 1
+exec "$REAL_CAT" "\$@"
+EOF
+chmod 755 "$W/bin/cat"
+printf 'boot:\nmodule:example_mod\nmodule:example_new\n' > "$DATA/state/ran"
+touch "$R/no-boot-id"
+run bp.sh trust-now
+check "trust-now, boot id unreadable: refused, trusted setup unchanged" sh -c '[ "$1" = 1 ] && grep -qx "No record of what runs in this boot. Reboot, then trust the setup." "$2" && cmp -s "$3" "$4"' sh "$?" "$R/out" "$R/baseline.before" "$DATA/state/baseline"
+rm -f "$R/no-boot-id"
 # the record cannot be written (temp copy blocked): no stale or partial record stays, trust-now refuses
 printf 'boot:%s\nmodule:example_new\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" > "$DATA/state/ran"
 mkdir "$DATA/state/ran.tmp"

@@ -238,7 +238,9 @@ case "$1" in
     fi
     # only what ran in this boot: service.sh records it at the start of every boot (state/ran);
     # without a record of this boot nothing is trusted
-    if [ "$(head -n 1 "$BP_STATE/ran" 2>/dev/null)" != "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then
+    # (an unreadable boot id cannot tell this boot from an older one: no record either)
+    bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    if [ -z "$bid" ] || [ "$(head -n 1 "$BP_STATE/ran" 2>/dev/null)" != "boot:$bid" ]; then
       echo "No record of what runs in this boot. Reboot, then trust the setup."
       exit 1
     fi
