@@ -44,6 +44,11 @@
 - Trust setup now (bp.sh trust-now) trusts only what ran in this boot: a module switched on or a script made
   executable since the boot stays new and is named in the answer; before, it was trusted without having run.
   Without a record of this boot (written at its start) it refuses and asks for a reboot
+- A general script changed after the boot started is no longer trusted with its new content, by Trust setup now
+  or by the trust after the boot; it stays new until a later boot trusts it. Before, it was trusted without having run,
+  and a boot loop it caused found nothing new for level 1 and switched off everything at level 2
+- WebUI log: "Volume Up pressed", "Not trusting this setup" and "Rescue closed" lines show amber instead of red like a
+  rescue, and "No more reboots until a good boot." shows red instead of green like a good boot
 
 ## v1.5
 
