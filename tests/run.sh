@@ -956,6 +956,20 @@ echo 3 > "$DATA/state/attempts"
 run post-fs-data.sh
 check "script changed in the stability window: a boot loop after it is a level 1 rescue of that script only" sh -c 'grep -q "RESCUE level 1" "$1" && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
 
+# a script that ran is trusted with its content at the trust point, and after a change it is trusted
+# with the new content by the next boot that ran it
+setup fork-svc-script-trusted
+add_mod example_mod
+add_script example.sh
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "service: a script that ran is trusted with its checksum" grep -qx "script:$ADB/service.d/example.sh $(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)" "$DATA/state/baseline"
+printf '#!/system/bin/sh\necho example-changed\n' > "$ADB/service.d/example.sh"
+rm -f "$R/shutdown.n"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "service: a changed script is trusted with its new checksum by the next boot that ran it" grep -qx "script:$ADB/service.d/example.sh $(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)" "$DATA/state/baseline"
+
 # Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out;
 # cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
 REAL_CUT=$(command -v cut)
