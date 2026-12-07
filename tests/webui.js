@@ -136,5 +136,24 @@ async function run(name, answers, body) {
   check('webui log without an answer: shown as an error', errToast(p));
   check('webui log without an answer: no unhandled rejection', p.unhandled.length === 0);
 
+  // the log tab colours each line by what it reports (lineClass): a line that holds "rescue" or
+  // "good boot" is not a rescue or a good boot for that alone
+  const LINES = [
+    ['warn', '[service] Volume Up pressed 3 times - rescue asked by hand'],
+    ['warn', '[service] Not trusting this setup - a rescue is waiting for Restore'],
+    ['warn', '[service] Not trusting this setup - it ran with a rescue waiting for Restore'],
+    ['warn', '[cli] Rescue closed - disabled items stay disabled'],
+    ['bad', '[service] No more reboots until a good boot.'],
+    ['bad', '[post-fs-data] RESCUE level 1 - reason: example'],
+    ['bad', '[service] It is not caused by modules or scripts - no more reboots until a good boot.'],
+    ['good', '[service] Good boot'],
+  ];
+  p = await run('log-colours', { log: LINES.map((x) => '2026-01-01 10:00:00 ' + x[1]).join('\n') + '\n' }, async (p) => { await p.ctx.loadLog(); });
+  const body = String((p.els.logBody || {}).innerHTML);
+  for (const [cls, line] of LINES) {
+    const text = line.slice(line.indexOf(']') + 1);
+    check('webui log line coloured ' + cls + ':' + text, body.includes('<span class="log-line ' + cls + '"><span class="ts">01-01 10:00:00 ' + line.slice(1, line.indexOf(']')) + '</span>' + text + '</span>'));
+  }
+
   process.exit(failed ? 1 : 0);
 })();

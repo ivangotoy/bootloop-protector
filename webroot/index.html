@@ -720,6 +720,9 @@ function setFilter(f) {
   renderLog();
 }
 function lineClass(l) {
+  // lines that hold "rescue" or "good boot" without being a rescue or a good boot
+  if (/No more reboots/.test(l)) return 'bad';
+  if (/Not trusting|Rescue closed|Volume Up pressed/.test(l)) return 'warn';
   if (/RESCUE|FAILURE|Gave up|Boot loop|not caused by modules/i.test(l)) return 'bad';
   if (/restarted|not running|did not|Soft reboot|Volume Up|Not trusting|going (straight )?to level|Rescue closed/i.test(l)) return 'warn';
   if (/Good boot|trusted|restored|Restore done|Boot completed/i.test(l)) return 'good';
