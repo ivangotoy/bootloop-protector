@@ -41,6 +41,9 @@
   a Never disable or setting switch stayed on a value that was not saved, and a failed first read stopped the
   page from refreshing. A setting step that could not be saved shows the saved value again
 - Help: the module badges table also lists REMOVING, NOT EXECUTABLE and PROTECTOR
+- Trust setup now (bp.sh trust-now) trusts only what ran in this boot: a module switched on or a script made
+  executable since the boot stays new and is named in the answer; before, it was trusted without having run.
+  Without a record of this boot (written at its start) it refuses and asks for a reboot
 
 ## v1.5
 
