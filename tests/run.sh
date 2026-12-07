@@ -153,7 +153,7 @@ add_mod() {
 add_script() { printf '#!/system/bin/sh\n' > "$ADB/service.d/$1"; chmod 755 "$ADB/service.d/$1"; }
 
 # ran_record - what service.sh records at the start of a boot (state/ran): this boot's id and every
-# module and script switched on now; trust - that record, then bp.sh trust-now
+# module and script switched on now (scripts with their checksum); trust - that record, then bp.sh trust-now
 ran_record() {
   {
     echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
@@ -162,7 +162,7 @@ ran_record() {
       [ -f "$_m/disable" ] || [ -f "$_m/remove" ] || echo "module:${_m##*/}"
     done
     for _s in "$ADB"/service.d/* "$ADB"/service.d/.[!.]* "$ADB"/service.d/..?*; do
-      [ -f "$_s" ] && [ -x "$_s" ] && echo "script:$_s"
+      [ -f "$_s" ] && [ -x "$_s" ] && echo "script:$_s $(cksum < "$_s" | cut -d' ' -f1)"
     done
   } > "$DATA/state/ran"
 }
@@ -919,6 +919,43 @@ echo 3 > "$DATA/state/attempts"
 run post-fs-data.sh
 check "switched on in the stability window: a boot loop after it is a level 1 rescue of them" sh -c 'grep -q "RESCUE level 1" "$1" && [ -f "$2/modules/example_new/disable" ] && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
 
+# a script changed after service.sh started did not run with that content: neither trust-now nor the
+# automatic trust takes its new checksum, and a boot loop after it is a level 1 rescue of that script
+setup fork-cli-trust-now-changed-script
+add_mod example_mod
+add_script example.sh
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
+printf '#!/system/bin/sh\necho example-changed\n' > "$ADB/service.d/example.sh"
+run bp.sh trust-now
+check "trust-now, script changed since the boot: not trusted with its new content" sh -c 'grep -q "^module:example_mod " "$1" && ! grep -q "^script:" "$1" && grep -qx "Current setup is now trusted, except 1 item(s) switched on or changed since the boot: they did not run yet and stay new." "$2"' sh "$DATA/state/baseline" "$R/out"
+run bp.sh scripts
+check "trust-now, script changed since the boot: shows as new" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	new	0"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "trust-now, script changed since the boot: a boot loop after it is a level 1 rescue of that script only" sh -c 'grep -q "RESCUE level 1" "$1" && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
+
+setup fork-svc-script-changed-in-window
+add_mod example_mod
+add_script example.sh
+trust
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/changed" ] && grep -q "Boot completed" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/changed"; printf '#!/system/bin/sh\\necho example-changed\\n' > "\$STUB_R/data/adb/service.d/example.sh"
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "script changed in the stability window: the setup that ran is trusted, without that script" sh -c 'grep -q "Setup trusted after 1 min without problems" "$1" && grep -q "^module:example_mod " "$2" && ! grep -q "^script:" "$2"' sh "$DATA/bp.log" "$DATA/state/baseline"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "script changed in the stability window: a boot loop after it is a level 1 rescue of that script only" sh -c 'grep -q "RESCUE level 1" "$1" && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
+
 # Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out;
 # cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
 REAL_CUT=$(command -v cut)
@@ -1096,7 +1133,7 @@ add_script late.sh
 chmod 644 "$ADB/service.d/late.sh"
 echo 1 > "$R/boot_completed"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
-check "service.sh start: records this boot and what runs" sh -c '[ "$(head -n 1 "$1")" = "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && grep -qx "module:example_mod" "$1" && grep -qx "script:$2/example.sh" "$1" && ! grep -q "example_new\|late.sh" "$1"' sh "$DATA/state/ran" "$ADB/service.d"
+check "service.sh start: records this boot and what runs" sh -c '[ "$(head -n 1 "$1")" = "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && grep -qx "module:example_mod" "$1" && grep -qx "script:$2/example.sh $3" "$1" && ! grep -q "example_new\|late.sh" "$1"' sh "$DATA/state/ran" "$ADB/service.d" "$(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)"
 check "service.sh start: no temp copy of the record left" [ ! -e "$DATA/state/ran.tmp" ]
 rm -f "$ADB/modules/example_new/disable"
 chmod 755 "$ADB/service.d/late.sh"
@@ -1104,7 +1141,7 @@ run bp.sh trust-now
 rc=$?
 check "trust-now: the module and script that ran are trusted" sh -c '[ "$1" = 0 ] && grep -q "^module:example_mod " "$2" && grep -q "^script:$3/example.sh " "$2"' sh "$rc" "$DATA/state/baseline" "$ADB/service.d"
 check "trust-now: module and script switched on since the boot are not trusted" sh -c '! grep -q "^module:example_new \|^script:$2/late.sh " "$1"' sh "$DATA/state/baseline" "$ADB/service.d"
-check "trust-now: says what it left out" hasx "$R/out" "Current setup is now trusted, except 2 item(s) switched on since the boot: they did not run yet and stay new."
+check "trust-now: says what it left out" hasx "$R/out" "Current setup is now trusted, except 2 item(s) switched on or changed since the boot: they did not run yet and stay new."
 check "trust-now: no temp copies left" sh -c '[ ! -e "$1/baseline.tmp" ] && [ ! -e "$1/trust" ] && [ ! -e "$1/trust.tmp" ]' sh "$DATA/state"
 run bp.sh modules
 check "trust-now: module switched on since the boot shows as new" hasx "$R/out" "example_new	Example example_new	v1	new	0"

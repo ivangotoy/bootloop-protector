@@ -236,7 +236,8 @@ case "$1" in
       echo "A rescue is waiting for Restore. Restore first, then trust the setup."
       exit 1
     fi
-    # only what ran in this boot: service.sh records it at the start of every boot (state/ran);
+    # only what ran in this boot: service.sh records it at the start of every boot (state/ran,
+    # scripts with their checksum);
     # without a record of this boot nothing is trusted
     # (an unreadable boot id cannot tell this boot from an older one: no record either)
     bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -247,18 +248,19 @@ case "$1" in
     RAN="$NL$(cat "$BP_STATE/ran")$NL"
     take_snapshot "$BP_STATE/trust" || { echo "Could not write the trusted setup"; exit 1; }
     while IFS= read -r line; do
-      case "$RAN" in *"$NL${line% *}$NL"*) echo "$line" ;; esac
+      case "$line" in script:*) k=$line ;; *) k=${line% *} ;; esac
+      case "$RAN" in *"$NL$k$NL"*) echo "$line" ;; esac
     done < "$BP_STATE/trust" | cat > "$BP_STATE/baseline.tmp" &&
       late=$(( $(wc -l < "$BP_STATE/trust") - $(wc -l < "$BP_STATE/baseline.tmp") )) &&
       mv -f "$BP_STATE/baseline.tmp" "$BP_STATE/baseline" ||
       { rm -f "$BP_STATE/baseline.tmp" "$BP_STATE/trust"; echo "Could not write the trusted setup"; exit 1; }
     rm -f "$BP_STATE/trust" "$BP_STATE/candidate"
-    bp_log "Current setup marked as trusted by hand ($late item(s) switched on since the boot left out)"
+    bp_log "Current setup marked as trusted by hand ($late item(s) switched on or changed since the boot left out)"
     refresh_desc
     if [ "$late" = 0 ]; then
       echo "Current setup is now trusted."
     else
-      echo "Current setup is now trusted, except $late item(s) switched on since the boot: they did not run yet and stay new."
+      echo "Current setup is now trusted, except $late item(s) switched on or changed since the boot: they did not run yet and stay new."
     fi
     ;;
 
