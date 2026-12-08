@@ -93,8 +93,10 @@ async function run(name, answers, body) {
   check('webui setting switch without an answer: card not left loading', !p.els['set-SYSTEMUI_MONITOR'].classList.contains('loading'));
   check('webui setting switch without an answer: no unhandled rejection', p.unhandled.length === 0);
 
+  // what bp.sh conf answers with the default config
+  const CONF_ANSWER = 'MAX_ATTEMPTS=3\nBOOT_TIMEOUT=180\nZYGOTE_MAX_RESTARTS=4\nSYSTEMUI_MONITOR=1\nTRUST_MINUTES=10\nVOLKEY_RESCUE=1\n';
   for (const [what, ans] of [['refused', 'Could not write config'], ['without an answer', lost()]]) {
-    p = await run('step', { conf: 'BOOT_TIMEOUT=180\n', 'set-conf': ans, status: STATUS }, async (p) => {
+    p = await run('step', { conf: CONF_ANSWER, 'set-conf': ans, status: STATUS }, async (p) => {
       await p.ctx.loadSettings();
       p.ctx.step('BOOT_TIMEOUT', 1);
       await settle();
@@ -103,6 +105,26 @@ async function run(name, answers, body) {
     check('webui stepper, save ' + what + ': shows the saved value again',
       vm.runInContext('CONF.BOOT_TIMEOUT', p.ctx) === '180' && p.els.setDetect.innerHTML.includes('id="val-BOOT_TIMEOUT">180 s<'));
     check('webui stepper, save ' + what + ': no unhandled rejection', p.unhandled.length === 0);
+  }
+
+  // a settings answer without the settings (a shell error, no answer): shown as an error, nothing drawn
+  // from it, and a step after it starts from the settings read before
+  for (const [what, ans] of [['shell error', "sh: can't open '/data/adb/modules/bootloop-protector/bp.sh'"], ['empty answer', '']]) {
+    p = await run('settings-' + what, { conf: ans, status: STATUS }, async (p) => { await p.ctx.loadSettings(); });
+    check('webui settings, ' + what + ': error toast, no setting drawn', p.toasts.length === 1 && p.toasts[0][0] === 'err' &&
+      !/undefined|NaN/.test((p.els.setDetect || {}).innerHTML || ''));
+    const conf = { conf: CONF_ANSWER, 'set-conf': 'ok', status: STATUS };
+    p = await run('settings-reload-' + what, conf, async (p) => {
+      const sent = [], orig = p.ctx.bp;
+      p.ctx.bp = (a, ms) => { sent.push(String(a)); return orig(a, ms); };
+      p.sent = sent;
+      await p.ctx.loadSettings();
+      conf.conf = ans;
+      await p.ctx.loadSettings();
+      p.ctx.step('BOOT_TIMEOUT', 1);
+      await settle();
+    });
+    check('webui settings, reload with ' + what + ': a step starts from the settings read before', p.sent.includes('set-conf BOOT_TIMEOUT 240'));
   }
 
   p = await run('init', { status: STATUS, conf: lost(), modules: lost(), scripts: lost() }, async (p) => {

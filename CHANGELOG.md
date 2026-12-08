@@ -74,6 +74,8 @@
   as such ("! Could not disable"); before, such an item was shown as disabled and counted
 - WebUI: clearing the log shows an answer that is not bp.sh's own (a shell error, no answer) as an error; before, it
   always said "Log cleared"
+- WebUI: a settings read that gets no settings back (a shell error, no answer) is shown as an error and keeps the
+  settings shown before; before, the settings showed "undefined" and a step started from the lowest value
 
 ## v1.5
 

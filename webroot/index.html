@@ -677,7 +677,11 @@ function settingCard(s) {
     '<div class="card-key wrap">' + esc(s.hint) + '</div></div>' + right + '</div>';
 }
 async function loadSettings() {
-  try { CONF = parseKV(await bp('conf')); } catch (e) { toast('Settings failed: ' + (e.message || e), 'err'); return; }
+  var c;
+  try { c = parseKV(await bp('conf')); } catch (e) { toast('Settings failed: ' + (e.message || e), 'err'); return; }
+  // an answer without every setting (a shell error, no answer) keeps the settings shown before
+  if (!SETTINGS.every(function (s) { return c[s.key] != null; })) { toast('Settings: bp.sh did not answer', 'err'); return; }
+  CONF = c;
   $('setDetect').innerHTML = SETTINGS.filter(function (s) { return s.grp === 'detect'; }).map(settingCard).join('');
   $('setWatch').innerHTML = SETTINGS.filter(function (s) { return s.grp === 'watch'; }).map(settingCard).join('');
 }
