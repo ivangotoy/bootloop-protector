@@ -52,6 +52,9 @@
 - Restore and Enable all count only what they switched back on; before, a script that already ran again (switched
   on by hand, or listed twice) or an item that could not be switched on was counted, and a script listed twice was
   logged twice
+- The module card shows every item that waits for Restore, the same number as the WebUI and the Action button, and names
+  the item when only one waits; before, it showed only what the last rescue switched off, so after a level 1 and a level 2
+  rescue it said fewer items than Restore brings back
 - Releases (fork build) run the off-device tests on the built tree first, as the unprivileged build user; a failing
   test stops the release
 

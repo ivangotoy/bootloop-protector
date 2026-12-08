@@ -841,6 +841,25 @@ else
   check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
 fi
 
+# the module card shows what waits for Restore (rescue.list, like bp.sh status rescue_items and the
+# WebUI), by name when it is one item; a level 2 rescue after a level 1 one adds to what waits
+setup fork-card-waiting
+add_mod example_a
+trust
+add_mod example_b
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "card after a level 1 rescue of one module: names it" has "$MOD/module.prop" ": example_b disabled (level 1). Tap Action to restore it."
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+run bp.sh status
+check "card after level 1 and then level 2: every item that waits, as the WebUI shows" sh -c 'grep -q ": 2 item(s) disabled (level 2). Tap Action to restore them." "$1" && grep -qx rescue_items=2 "$2"' sh "$MOD/module.prop" "$R/out"
+setup fork-card-script
+add_script example.sh
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "card after a rescue of one script: names the script" has "$MOD/module.prop" ": example.sh (script) disabled (level 2). Tap Action to restore it."
+
 # hidden scripts, also a name that starts with two dots, are listed, trusted and switched off like the others
 setup fork-cli-hidden-scripts
 add_script .example.sh
