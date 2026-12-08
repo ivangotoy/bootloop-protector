@@ -60,6 +60,11 @@ mkdir -p "$W/bin"
 REAL_DATE=$(command -v date)
 cat > "$W/bin/date" <<EOF
 #!/bin/sh
+# while a test keeps \$STUB_R/clock.unset, the log stamp is that of a clock not set yet (1970)
+if [ -f "\$STUB_R/clock.unset" ] && [ "\$1" = '+%Y-%m-%d %H:%M:%S' ]; then
+  echo "1970-01-01 00:00:07"
+  exit 0
+fi
 # date +%s is a clock that moves STUB_TICK seconds per call
 if [ "\$1" = +%s ]; then
   t=\$(( \$(cat "\$STUB_R/clock") + \${STUB_TICK:-1} ))
@@ -496,6 +501,44 @@ setup svc-conf-long
 conf BOOT_TIMEOUT 99999999999999999999
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
 check "config with 20 digits: default boot timeout applies" has "$DATA/bp.log" "Boot did not complete in 180s"
+
+# the log is rotated once it is above 512 KB (BP_LOG_MAX): at exactly 524288 bytes it grows, one byte
+# more and the next line moves it to bp.log.old (replacing the older one) and starts a new bp.log
+setup log-rotate
+head -c 524288 /dev/zero | tr '\0' x > "$DATA/bp.log"
+echo "example oldest part" > "$DATA/bp.log.old"
+run bp.sh set-conf MAX_ATTEMPTS 4
+check "log at 512 KB: not rotated, the line is added" sh -c '[ "$(wc -c < "$1")" -gt 524288 ] && tail -n 1 "$1" | grep -q "Setting MAX_ATTEMPTS=4$" && grep -qx "example oldest part" "$2"' sh "$DATA/bp.log" "$DATA/bp.log.old"
+cp "$DATA/bp.log" "$R/log.before"
+run bp.sh set-conf MAX_ATTEMPTS 5
+check "log above 512 KB: moved to bp.log.old, replacing the older part" cmp -s "$R/log.before" "$DATA/bp.log.old"
+check "log above 512 KB: the new log holds only the new line" sh -c '[ "$(grep -c . "$1")" = 1 ] && grep -q "Setting MAX_ATTEMPTS=5$" "$1"' sh "$DATA/bp.log"
+
+# a rescue in post-fs-data before the clock is set: its log lines say "(clock not set)" and its time is
+# the early clock; service.sh gives it the real time once the boot completed, and the module card
+# shows that time
+setup svc-early-rescue
+add_mod example_mod
+echo 3 > "$DATA/state/attempts"
+echo 5 > "$R/clock"
+touch "$R/clock.unset"
+run post-fs-data.sh
+check "rescue before the clock is set: log lines say (clock not set)" grep -q "^(clock not set)     \[post-fs-data\] RESCUE level 2" "$DATA/bp.log"
+check "rescue before the clock is set: early time recorded" grep -qx "time=6" "$DATA/state/last-rescue"
+rm -f "$R/clock.unset"
+echo 1700000000 > "$R/clock"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=3 run service.sh
+rt=$(sed -n 's/^time=//p' "$DATA/state/last-rescue")
+check "service: early rescue time replaced by the real time" sh -c '[ "$1" -gt 1700000000 ] && [ "$1" -lt 1700001000 ]' sh "${rt:-0}"
+check "service: module card shows the real rescue time" has "$MOD/module.prop" "description=⚠️ Rescued $(date -d "@${rt:-0}" '+%d.%m %H:%M'): example_mod disabled (level 2)."
+check "service: early rescue, the rest of the record kept" sh -c 'grep -qx level=2 "$1" && grep -qx count=1 "$1"' sh "$DATA/state/last-rescue"
+setup svc-rescue-time-kept
+printf 'time=1600000000\nlevel=1\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+echo module:example_mod > "$DATA/state/rescue.list"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=3 run service.sh
+check "service: a rescue with a real time keeps it" grep -qx "time=1600000000" "$DATA/state/last-rescue"
 
 # ---------- uninstall.sh ----------
 

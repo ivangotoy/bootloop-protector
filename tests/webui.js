@@ -206,6 +206,16 @@ async function run(name, answers, body) {
     check('webui status ' + what + ': shows ' + text, p.els.statusText.textContent === text);
   }
 
+  // a line logged before the clock was set shows "early boot" for its time; so does the rescue box for a
+  // rescue time from before the clock was set (service.sh replaces it once the boot completed)
+  p = await run('log-early', { log: '(clock not set)     [post-fs-data] RESCUE level 2 - reason: example\n' }, async (p) => { await p.ctx.loadLog(); });
+  check('webui log line before the clock is set: time shown as early boot', String(p.els.logBody.innerHTML) ===
+    '<span class="log-line bad"><span class="ts">early boot post-fs-data</span> RESCUE level 2 - reason: example</span>');
+  p = await run('rescue-early', { 'rescue-list': 'module:example_mod\n' }, async (p) => {
+    await p.ctx.renderRescue({ rescue_items: '1', rescue_time: '6', rescue_level: '2', rescue_reason: 'example' });
+  });
+  check('webui rescue before the clock is set: when shows early boot', String(p.els.rescueMeta.innerHTML).startsWith('<b>when</b>early boot<br>'));
+
   // the Modules tab: the badge for each state bp.sh modules and scripts print (column 4), and the
   // Never disable flag (column 5) as a switched-on toggle with its own badge
   const BADGE = [
