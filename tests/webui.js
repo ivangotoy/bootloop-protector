@@ -155,5 +155,18 @@ async function run(name, answers, body) {
     check('webui log line coloured ' + cls + ':' + text, body.includes('<span class="log-line ' + cls + '"><span class="ts">01-01 10:00:00 ' + line.slice(1, line.indexOf(']')) + '</span>' + text + '</span>'));
   }
 
+  // the status bar for each state bp.sh status reports
+  const STATES = [
+    ['gave up', 'gaveup=1\nrescue_items=0\nboot_completed=1\ntrusted=1\n', 'Gave up'],
+    ['rescue waiting', 'gaveup=0\nrescue_items=2\nrescue_time=1700000000\nrescue_level=1\nboot_completed=1\ntrusted=1\n', 'Rescued - 2 items disabled'],
+    ['booting', 'gaveup=0\nrescue_items=0\nboot_completed=\nattempts=2\nmax_attempts=3\ntrusted=1\n', 'Booting…'],
+    ['trusted', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=1\ntrusted_time=1699999000\n', 'Protected'],
+    ['learning', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=0\nuptime=60\ntrust_minutes=10\n', 'Learning your setup'],
+  ];
+  for (const [what, st, text] of STATES) {
+    p = await run('status-' + what, { status: 'now=1700000000\nversion=v1\n' + st, 'rescue-list': 'module:example_mod\n' }, async (p) => { await p.ctx.loadStatus(); });
+    check('webui status ' + what + ': shows ' + text, p.els.statusText.textContent === text);
+  }
+
   process.exit(failed ? 1 : 0);
 })();

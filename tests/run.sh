@@ -686,6 +686,36 @@ else
   chmod 755 "$ADB/modules/example_mod"
 fi
 
+# the read commands the WebUI parses: status (key=value lines), log (older file first) and rescue-list
+setup cli-status
+add_mod example_mod
+add_mod example_other
+trust
+conf MAX_ATTEMPTS 4
+echo 2 > "$DATA/state/attempts"
+echo 1 > "$DATA/state/level"
+touch "$ADB/modules/example_mod/disable" "$ADB/modules/example_other/disable" "$DATA/state/gaveup"
+printf 'module:example_mod\nmodule:example_other\n' > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=1\nreason=example\ncount=2\n' > "$DATA/state/last-rescue"
+printf 'example older line\n' > "$DATA/bp.log.old"
+printf 'example newer line\n' > "$DATA/bp.log"
+run bp.sh status
+check "status: every key the WebUI reads, in order" sh -c '[ "$(cut -d= -f1 "$1" | tr "\n" " ")" = "now uptime version attempts max_attempts level gaveup trusted trusted_time trust_minutes boot_completed systemui_monitor volkey systemui_pid zygote_pid rescue_time rescue_level rescue_reason rescue_count rescue_items log_size " ]' sh "$R/out"
+check "status: counter, limit and level" sh -c 'grep -qx attempts=2 "$1" && grep -qx max_attempts=4 "$1" && grep -qx level=1 "$1"' sh "$R/out"
+check "status: gave up, trusted, trust time and minutes" sh -c 'grep -qx gaveup=1 "$1" && grep -qx trusted=1 "$1" && grep -q "^trusted_time=[0-9][0-9]*$" "$1" && grep -qx trust_minutes=10 "$1"' sh "$R/out"
+check "status: watcher settings" sh -c 'grep -qx systemui_monitor=0 "$1" && grep -qx volkey=0 "$1"' sh "$R/out"
+check "status: the waiting rescue" sh -c 'grep -qx rescue_time=1700000000 "$1" && grep -qx rescue_level=1 "$1" && grep -qx rescue_reason=example "$1" && grep -qx rescue_items=2 "$1"' sh "$R/out"
+check "status: log size of both log files" grep -qx "log_size=$(cat "$DATA/bp.log.old" "$DATA/bp.log" | wc -c)" "$R/out"
+run bp.sh rescue-list
+check "rescue-list: the waiting items as recorded" cmp -s "$R/out" "$DATA/state/rescue.list"
+run bp.sh log
+check "log: the older file first, then the current one" sh -c '[ "$(cat "$1")" = "$(printf "example older line\nexample newer line")" ]' sh "$R/out"
+run bp.sh restore
+run bp.sh status
+check "status without a rescue: only rescue_items=0 of the rescue lines, not gave up" sh -c '[ "$(grep "^rescue_" "$1")" = rescue_items=0 ] && grep -qx gaveup=0 "$1"' sh "$R/out"
+run bp.sh rescue-list
+check "rescue-list without a rescue: prints nothing" [ ! -s "$R/out" ]
+
 # ---------- fallback and refusal branches (fork rows) ----------
 
 setup fork-pfd-gaveup-watch
