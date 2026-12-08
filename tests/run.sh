@@ -1243,6 +1243,75 @@ check "restart-systemui: says so" hasx "$R/out" "SystemUI restarted."
 check "restart-systemui: SystemUI ignored for the next 30 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/clock") + 30 ))" ]
 check "restart-systemui: logged" has "$DATA/bp.log" "SystemUI restart asked by hand"
 
+# ---------- customize.sh (install and update) ----------
+
+# run_install - the real customize.sh as the root manager sources it, with its installer functions
+# stubbed: ui_print prints, abort prints and exits 1, set_perm* are recorded in calls
+run_install() {
+  mkdir -p "$MOD/defaults"
+  cp "$REPO"/defaults/* "$MOD/defaults/"
+  cp "$REPO"/*.sh "$MOD/"
+  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" MODPATH="$MOD" timeout 60 $SH -c '
+    ui_print() { echo "$1"; }
+    abort() { echo "$1"; exit 1; }
+    set_perm() { echo "set_perm $*" >> "$STUB_R/calls"; }
+    set_perm_recursive() { echo "set_perm_recursive $*" >> "$STUB_R/calls"; }
+    . "$1"' sh "$REPO/customize.sh") > "$R/out" 2>&1
+}
+
+setup fork-install-fresh
+rm -rf "$DATA"
+run_install
+check "install, fresh: completes" [ $? = 0 ]
+check "install, fresh: config and allow lists are the defaults" sh -c 'for f in config allowed-modules.txt allowed-scripts.txt; do cmp -s "$1/$f" "$2/$f" || exit 1; done; [ -d "$1/state" ]' sh "$DATA" "$REPO/defaults"
+check "install, fresh: says what it created" sh -c 'for f in config allowed-modules.txt allowed-scripts.txt; do grep -qxF -e "- Created $2/$f" "$1" || exit 1; done' sh "$R/out" "$DATA"
+check "install, fresh: no new setting, nothing removed" not grep -qe '^- New setting\|^- Removed' "$R/out"
+check "install: module and data permissions set" sh -c 'grep -qx "set_perm_recursive $2 0 0 0755 0644" "$1" && grep -qx "set_perm $2/bp.sh 0 0 0755" "$1" && grep -qx "set_perm_recursive $3 0 0 0700 0600" "$1"' sh "$R/calls" "$MOD" "$DATA"
+check "install, default config: trusted after 10 minutes" hasx "$R/out" "  It becomes trusted after 10 minutes without problems."
+
+setup fork-install-update
+sed -i '/^VOLKEY_RESCUE=/d' "$DATA/config"
+conf BOOT_TIMEOUT 240
+conf TRUST_MINUTES 30
+echo example_mine >> "$DATA/allowed-modules.txt"
+cp "$DATA/allowed-modules.txt" "$R/allowed.before"
+run_install
+check "install, update: a value set before is kept" hasx "$DATA/config" "BOOT_TIMEOUT=240"
+check "install, update: a missing setting is added with its comment" sh -c '[ "$(tail -n 2 "$1")" = "$(grep -B1 "^VOLKEY_RESCUE=" "$2")" ] && grep -qx "VOLKEY_RESCUE=1" "$1"' sh "$DATA/config" "$REPO/defaults/config"
+check "install, update: names the new setting only" sh -c '[ "$(grep "^- New setting" "$1")" = "- New setting: VOLKEY_RESCUE" ]' sh "$R/out"
+check "install, update: allow list kept, not created again" sh -c 'cmp -s "$1" "$2" && ! grep -q "^- Created" "$3"' sh "$R/allowed.before" "$DATA/allowed-modules.txt" "$R/out"
+check "install, TRUST_MINUTES=30: trusted after 30 minutes" hasx "$R/out" "  It becomes trusted after 30 minutes without problems."
+for v in x 0 121; do
+  setup "fork-install-trust-$v"
+  conf TRUST_MINUTES "$v"
+  run_install
+  check "install, TRUST_MINUTES=$v: the default 10 minutes" hasx "$R/out" "  It becomes trusted after 10 minutes without problems."
+done
+
+# the old module (Yet Another Bootloop Protector): installed, it stops the install; removed, its
+# allow-list entries are taken over and everything it left behind is removed
+setup fork-install-yabp-installed
+rm -rf "$DATA"
+mkdir -p "$ADB/modules/YetAnotherBootloopProtector"
+run_install
+check "install with the old module installed: exit 1, says why" sh -c '[ "$1" = 1 ] && grep -qx "! Yet Another Bootloop Protector is installed. Uninstall it first." "$2"' sh "$?" "$R/out"
+check "install with the old module installed: no data written" [ ! -e "$DATA" ]
+setup fork-install-yabp
+mkdir -p "$ADB/modules/YetAnotherBootloopProtector" "$ADB/YABP" "$R/data/local/tmp"
+touch "$ADB/modules/YetAnotherBootloopProtector/remove"
+printf 'example_old\r\n# a comment\n  example_two  # why\n\nexample_mine\n' > "$ADB/YABP/allowed-modules.txt"
+printf 'example.sh\n' > "$ADB/YABP/allowed-scripts.txt"
+printf 'example_mine' >> "$DATA/allowed-modules.txt"
+touch "$ADB/service.d/.status.sh" "$ADB/systemui.monitor.disable" "$ADB/.tmp.lock" "$R/data/local/tmp/service.log"
+run_install
+check "install, old module marked for removal: completes" [ $? = 0 ]
+check "install, old allow lists: entries taken over once, each on a line of its own" sh -c '[ "$(grep -v "^#" "$1" | grep .)" = "example_mine
+example_old
+example_two" ] && grep -qx example.sh "$2"' sh "$DATA/allowed-modules.txt" "$DATA/allowed-scripts.txt"
+check "install, old allow lists: says what it kept" sh -c 'grep -qx -e "- Kept old allowed entry: example_old" "$1" && grep -qx -e "- Kept old allowed entry: example_two" "$1" && ! grep -q "entry: example_mine" "$1"' sh "$R/out"
+check "install, old module leftovers removed" sh -c 'for f in "$1/YABP" "$1/service.d/.status.sh" "$1/systemui.monitor.disable" "$1/.tmp.lock" "$2/data/local/tmp/service.log"; do [ ! -e "$f" ] || exit 1; done' sh "$ADB" "$R"
+check "install, old module leftovers: counted" hasx "$R/out" "- Removed 5 leftover(s) of Yet Another Bootloop Protector"
+
 # update-binary refusals: they test the real /data/adb, so they only run where it does not exist;
 # mount is a stub that does nothing
 printf '#!/bin/sh\necho "mount $*" >> "$STUB_R/calls"\nexit 1\n' > "$W/bin/mount"
