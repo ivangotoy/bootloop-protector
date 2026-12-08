@@ -332,7 +332,7 @@ case "$1" in
   save-log)
     # Log plus a short report (version, device, settings, rescue, modules) for bug reports
     dir=""
-    for d in /sdcard/Download /storage/emulated/0/Download; do
+    for d in "${BP_ROOT:-}/sdcard/Download" "${BP_ROOT:-}/storage/emulated/0/Download"; do
       [ -d "$d" ] && { dir=$d; break; }
     done
     [ -n "$dir" ] || { echo "Download folder not found"; exit 1; }

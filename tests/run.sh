@@ -833,13 +833,41 @@ check "disable-all: module card asks for the restore" has "$MOD/module.prop" "2 
 check "disable-all: no reboot" not rebooted
 run bp.sh clear-log
 check "clear-log: log holds only the clear line" sh -c '[ "$(grep -c . "$1")" = 1 ] && grep -q "Log cleared" "$1"' sh "$DATA/bp.log"
-if [ -d /sdcard/Download ] || [ -d /storage/emulated/0/Download ]; then
-  skip "save-log without a Download folder (this host has one)"
-else
-  run bp.sh save-log
-  rc=$?
-  check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
-fi
+run bp.sh save-log
+rc=$?
+check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
+
+# save-log: the log with a short report, to the first Download folder there is
+setup fork-save-log
+add_mod example_mod
+mkdir -p "$ADB/modules/example_nover" "$ADB/ksu" "$R/sdcard/Download" "$R/storage/emulated/0/Download"
+printf 'id=example_nover\nname=Example\nversionCode=1\n' > "$ADB/modules/example_nover/module.prop"
+echo example_mod >> "$DATA/allowed-modules.txt"
+add_script example.sh
+echo "module:example_mod" > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=2\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+echo "example old line" > "$DATA/bp.log.old"
+echo "example new line" > "$DATA/bp.log"
+run bp.sh save-log
+check "save-log: says the file name" grep -qx "Saved to Download/bootloop-protector-[0-9]\{8\}-[0-9]\{6\}\.log" "$R/out"
+f="$R/sdcard/Download/$(sed 's#^Saved to Download/##' "$R/out")"
+check "save-log: saved to the first Download folder, readable by all" sh -c '[ -f "$1" ] && [ "$(stat -c %a "$1")" = 644 ] && [ -z "$(ls -A "$2")" ]' sh "$f" "$R/storage/emulated/0/Download"
+check "save-log: the report has every section, in order" sh -c '[ "$(grep "^== " "$1")" = "== settings ==
+== state ==
+== modules (id, version, state, never disable) ==
+== scripts (folder, name, state) ==
+== log ==" ]' sh "$f"
+check "save-log: the header names the version and the root manager" sh -c 'head -n 1 "$1" | grep -q "^Bootloop Protector $2 - saved " && grep -q "^Kernel : " "$1" && grep -qx "Root   : KernelSU/SukiSU" "$1"' sh "$f" "$(sed -n 's/^version=//p' "$REPO/module.prop")"
+check "save-log: settings and state" sh -c 'grep -qx "MAX_ATTEMPTS=3" "$1" && grep -qx "attempts=0 level=0 trusted=no gaveup=no" "$1" && grep -qx "last rescue: time=1700000000 level=2 reason=example count=1 " "$1"' sh "$f"
+check "save-log: what waits for Restore" sh -c 'grep -A1 -x "waiting for Restore:" "$1" | grep -qx "  module:example_mod"' sh "$f"
+check "save-log: modules with Never disable, an empty version shown as -" sh -c 'grep -q "^  example_mod  v1  .*  never-disable$" "$1" && grep -q "^  example_nover  -  " "$1"' sh "$f"
+check "save-log: scripts" grep -q "^  service.d/example.sh  " "$f"
+check "save-log: the log ends the report, older part first" sh -c '[ "$(tail -n 2 "$1")" = "example old line
+example new line" ]' sh "$f"
+setup fork-save-log-storage
+mkdir -p "$R/storage/emulated/0/Download"
+run bp.sh save-log
+check "save-log without /sdcard: saved to /storage/emulated/0/Download" sh -c 'ls "$1" | grep -q "^bootloop-protector-.*\.log$"' sh "$R/storage/emulated/0/Download"
 
 # the module card shows what waits for Restore (rescue.list, like bp.sh status rescue_items and the
 # WebUI), by name when it is one item; a level 2 rescue after a level 1 one adds to what waits
