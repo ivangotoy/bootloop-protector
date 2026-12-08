@@ -60,6 +60,8 @@
   rescued again
 - Releases (fork build) run the off-device tests on the built tree first, as the unprivileged build user; a failing
   test stops the release
+- Releases (fork build) no longer merge upstream changes on their own: a release stops when upstream has commits
+  that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released
 
 ## v1.5
 

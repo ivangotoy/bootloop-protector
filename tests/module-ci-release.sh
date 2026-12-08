@@ -66,8 +66,8 @@ EOF
 printf '#!/bin/sh\nexit 0\n' > "$W/nosleep/sleep"
 chmod 755 "$W/unzip/unzip" "$W/nosleep/sleep"
 
-# scenario NAME CONF_LINES VERSION FAIL - fork main (BASE) and upstream (one new commit)
-# from this tree, a build of their merge like the build step makes, then the release
+# scenario NAME CONF_LINES VERSION FAIL - fork main (BASE, upstream's one commit merged in)
+# from this tree, a build of BASE like the build step makes (it merges nothing), then the release
 scenario() {
   S="$W/$1"
   RC=99
@@ -94,14 +94,13 @@ scenario() {
     echo "upstream change" >> CHANGELOG.md
     "$REAL_GIT" commit -q -am "example upstream change"
     "$REAL_GIT" checkout -q main
+    "$REAL_GIT" merge -q --no-ff --no-edit -m "example merge of upstream" up
     echo "fork change" >> LICENSE
     "$REAL_GIT" commit -q -am "example fork change"
     "$REAL_GIT" init -q --bare "$S/origin.git"
     "$REAL_GIT" init -q --bare "$S/upstream.git"
     "$REAL_GIT" push -q "$S/origin.git" main:refs/heads/main
-    # NO_MERGE=1: upstream has nothing new (its main is the fork's base), the build merges nothing
-    if [ -n "${NO_MERGE:-}" ]; then "$REAL_GIT" push -q "$S/upstream.git" main:refs/heads/main
-    else "$REAL_GIT" push -q "$S/upstream.git" up:refs/heads/main; fi
+    "$REAL_GIT" push -q "$S/upstream.git" up:refs/heads/main
   ) || { bad "$1: fixture repos"; return 1; }
   BASE=$("$REAL_GIT" -C "$S/seed" rev-parse main)
   # MAIN_MOVED_JSON: main moves on after the dispatch, with this update.json (another run's release)
@@ -118,11 +117,20 @@ scenario() {
   # OFF_MAIN=1: dispatch a commit that is in the clone (branch side) but not on main
   RUN_BASE=$BASE
   if [ -n "${OFF_MAIN:-}" ]; then
-    "$REAL_GIT" -C "$S/seed" push -q "$S/origin.git" up:refs/heads/side || { bad "$1: side branch"; return 1; }
-    RUN_BASE=$("$REAL_GIT" -C "$S/seed" rev-parse up)
+    (
+      set -e
+      cd "$S/seed"
+      "$REAL_GIT" checkout -q -b side up
+      echo "side change" >> CHANGELOG.md
+      "$REAL_GIT" commit -q -am "example side change"
+      "$REAL_GIT" checkout -q main
+      "$REAL_GIT" push -q "$S/origin.git" side:refs/heads/side
+    ) || { bad "$1: side branch"; return 1; }
+    RUN_BASE=$("$REAL_GIT" -C "$S/seed" rev-parse side)
   fi
 
-  # what the build step leaves in .ci-out (module-ci.sh build, without the uid switch).
+  # what the build step leaves in .ci-out (module-ci.sh build, without the uid switch and the
+  # upstream check: tests below run the real build step for that).
   # GIT_ALLOW_PROTOCOL=file here and in the release run: a URL no insteadOf maps fails
   # instead of reaching the network
   (
@@ -131,13 +139,8 @@ scenario() {
     "$REAL_GIT" clone -q "file://$S/origin.git" "$S/src"
     cd "$S/src"
     "$REAL_GIT" checkout -q -B main "$BASE"
-    "$REAL_GIT" fetch -q https://github.com/nikakvo/bootloop-protector.git main
-    up=$("$REAL_GIT" rev-parse FETCH_HEAD)
-    "$REAL_GIT" merge-base --is-ancestor "$up" HEAD ||
-      "$REAL_GIT" merge -q --no-ff --no-edit -m "Merge nikakvo/bootloop-protector main ${up:0:12}" "$up"
+    up=$("$REAL_GIT" rev-parse "$BASE^^2")
     mkdir .ci-out
-    [ "$("$REAL_GIT" rev-parse HEAD)" = "$BASE" ] || "$REAL_GIT" bundle create -q .ci-out/merge.bundle "$BASE..main"
-    printf '%s\n%s\n' "$("$REAL_GIT" rev-parse HEAD)" "$up" > .ci-out/src
     printf 'nikakvo/bootloop-protector@main %s\n' "${up:0:12}" > .ci-out/desc
     WORK="$S/src" OUT="$S/src/.ci-out"
     pack_paths() {
@@ -153,7 +156,7 @@ PY
     . .forgejo/module-ci.conf
     build
   ) || { bad "$1: build outputs"; return 1; }
-  SRC=$(head -n1 "$S/src/.ci-out/src")
+  SRC=$BASE
   # TAMPER=function: changes what the build left in .ci-out (runs in $S/src) before the release
   if [ -n "${TAMPER:-}" ]; then (cd "$S/src" && "$TAMPER") || { bad "$1: tamper"; return 1; }; fi
   # REJECT_PUSH=1: origin refuses every push from now on
@@ -242,7 +245,7 @@ GET /$REPOSITORY/releases/download/$TAG/$ZIP_NAME anon
 GET /$REPOSITORY/raw/branch/main/.forgejo/update.json anon
 EOF
 check "release: forge calls in order (draft, upload, download-verify, publish, tag, anon download, update.json)" same_file "$S/want" "$S/calls"
-check "release: merge pushed to main before the update.json commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$SRC" ]
+check "release: update.json committed on the dispatched commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$SRC" ]
 check "release: update.json commit message" [ "$("$REAL_GIT" --git-dir "$S/origin.git" log -1 --format=%s main 2>/dev/null)" = "update.json: $TAG (versionCode $VC)" ]
 check "release: update.json versionCode" [ "$(origin_show .forgejo/update.json | json_get versionCode)" = "$VC" ]
 check "release: update.json zipUrl" [ "$(origin_show .forgejo/update.json | json_get zipUrl)" = "$SERVER_URL/$REPOSITORY/releases/download/$TAG/$ZIP_NAME" ]
@@ -259,7 +262,7 @@ check "release: root module.prop untouched without SYNC_ROOT_PROP" bash -c '[ "$
 
 check "release: token in no curl or git argv" no_token_in_argv
 check "release: RELEASE_TOKEN is in the environment of no curl or git call" bash -c 'ls "$1"/curl.* "$1"/git.* >/dev/null 2>&1 && [ ! -e "$1/token-env" ]' _ "$S/log"
-check "release: git clone and pushes get the token from the environment" bash -c 'grep -qx clone "$1" && [ "$(grep -cx push "$1")" = 2 ]' _ "$S/log/git-env-auth"
+check "release: git clone and the update.json push get the token from the environment" bash -c 'grep -qx clone "$1" && [ "$(grep -cx push "$1")" = 1 ]' _ "$S/log/git-env-auth"
 check "release: header file removed after success" tmp_empty
 check "release: every curl call has --connect-timeout 30 --max-time 600" curl_timeouts
 check "release: --retry on GET API calls only, never POST/PATCH/DELETE" retry_reads_only
@@ -281,7 +284,7 @@ check "upload failure: main not moved" [ "$("$REAL_GIT" --git-dir "$S/origin.git
 scenario fail-publish "" "" publish
 check "publish failure: exits non-zero" [ "$RC" != 0 ]
 check "publish failure: draft deleted" grep -qx "DELETE $A/releases/1 auth" "$S/calls"
-check "publish failure: merge already on main, no update.json commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$SRC" ]
+check "publish failure: main not moved, no update.json commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$BASE" ]
 check "publish failure: header file removed" tmp_empty
 
 # ---------- publish applied by the forge, reply lost ----------
@@ -446,18 +449,30 @@ check "build step, .ci-out replaced by a link: the build user's processes are ki
 build_case nozip ':'
 check "build step, no zip: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: build left no .*/module.zip" "$2"' sh "$RC" "$D/log"
 check "build step, no zip: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
-# upstream changes the same line as the fork since their shared first commit
-prep_conflict() {
+# upstream has a commit (that would merge cleanly) which main does not hold: the build merges
+# nothing and stops; with that commit merged in main it builds the dispatched commit
+prep_upstream() {
   set -e
-  echo base > example.txt; "$REAL_GIT" add example.txt; "$REAL_GIT" commit -q -m "example base"
-  "$REAL_GIT" checkout -q -b up; echo upstream > example.txt; "$REAL_GIT" commit -q -am "example upstream"
+  "$REAL_GIT" checkout -q -b up; echo upstream > example-up.txt; "$REAL_GIT" add example-up.txt
+  "$REAL_GIT" commit -q -m "example upstream"; "$REAL_GIT" rev-parse HEAD > "$1/up.sha"
   "$REAL_GIT" init -q --bare "$1/up.git"; "$REAL_GIT" push -q "$1/up.git" up:refs/heads/main
-  "$REAL_GIT" checkout -q main; echo fork > example.txt; "$REAL_GIT" commit -q -am "example fork"
+  "$REAL_GIT" checkout -q main; echo fork > example-fork.txt; "$REAL_GIT" add example-fork.txt
+  "$REAL_GIT" commit -q -m "example fork"
 }
-BUILD_PREP=prep_conflict build_case conflict ':' "UPSTREAM_URL=file://$S/b-conflict/up.git
+prep_ahead() { prep_upstream "$1" && "$REAL_GIT" rev-parse HEAD > "$1/base.sha"; }
+prep_merged() {
+  prep_upstream "$1" && "$REAL_GIT" merge -q --no-ff --no-edit -m "example merge of upstream" up &&
+    "$REAL_GIT" rev-parse HEAD > "$1/base.sha"
+}
+BUILD_PREP=prep_ahead build_case ahead 'printf x > "$OUT/module.zip"' "UPSTREAM_URL=file://$S/b-ahead/up.git
 UPSTREAM_BRANCH=main"
-check "build step, merge conflict with upstream: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: merge conflict with upstream" "$2"' sh "$RC" "$D/log"
-check "build step, merge conflict with upstream: stops before the build" not grep -q . "$S/setpriv-kills"
+check "build step, upstream has new commits: refused, says to merge and review them in main first" sh -c '[ "$1" != 0 ] && grep -Eq "^ERROR: upstream main [0-9a-f]{12} has new commits: merge and review them in main first$" "$2"' sh "$RC" "$D/log"
+check "build step, upstream has new commits: stops before the build" not grep -q . "$S/setpriv-kills"
+check "build step, upstream has new commits: nothing merged, main stays at the dispatched commit" [ "$("$REAL_GIT" -C "$D/work" rev-parse main)" = "$(cat "$D/base.sha")" ]
+BUILD_PREP=prep_merged build_case merged 'printf x > "$OUT/module.zip"' "UPSTREAM_URL=file://$S/b-merged/up.git
+UPSTREAM_BRANCH=main"
+check "build step, upstream merged in main: builds the dispatched commit" sh -c '[ "$1" = 0 ] && [ -f "$2/work/.ci-out/module.zip" ] && [ "$(git -C "$2/work" rev-parse HEAD)" = "$(cat "$2/base.sha")" ]' sh "$RC" "$D"
+check "build step, upstream merged in main: desc names upstream and its commit" sh -c '[ "$(cat "$1/work/.ci-out/desc")" = "file://$1/up@main $(cut -c1-12 "$1/up.sha")" ]' sh "$D"
 (cd "$S" && PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 REPOSITORY=example/example_mod BASE_SHA=0 \
   timeout 60 bash "$REPO/.forgejo/module-ci.sh" example-mode "$S") > "$S/mode.log" 2>&1
 RC=$?
@@ -507,43 +522,21 @@ check "last release with a non-number versionCode: refused" [ "$RC" != 0 ]
 check "last release with a non-number versionCode: nothing published" not_published
 
 # a second run dispatched at the same commit after the first one released: main has moved on
-# with the first run's update.json, upstream has nothing new (no merge to push)
+# with the first run's update.json
 MOVED_VC=$((BUILT_VC + 5))
-NO_MERGE=1 MAIN_MOVED_JSON="{\"version\": \"v0-ci1\", \"versionCode\": $MOVED_VC}" scenario moved-nomerge "" "" ""
+MAIN_MOVED_JSON="{\"version\": \"v0-ci1\", \"versionCode\": $MOVED_VC}" scenario moved-nomerge "" "" ""
 check "same commit released again, main moved: exits 0" [ "$RC" = 0 ]
 check "same commit released again, main moved: nothing merged or pushed but update.json" bash -c '[ "$1" = "$2" ] && [ "$(grep -cx push "$3")" = 1 ]' _ "$SRC" "$BASE" "$S/log/git-env-auth"
 check "same commit released again, main moved: published at the dispatched commit" grep -qx "PATCH $A/releases/1 auth" "$S/calls"
 check "same commit released again, main moved: update.json committed on the moved main" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$MOVED" ]
 check "same commit released again, main moved: zip versionCode above main's update.json ($((MOVED_VC + 1)))" bash -c '[ "$(sed -n "s/^versionCode=//p" <<<"$1")" = "$2" ]' _ "$(zip_prop "$S/asset.zip")" "$((MOVED_VC + 1))"
 check "same commit released again, main moved: update.json versionCode above the earlier one" [ "$(origin_show .forgejo/update.json | json_get versionCode)" = "$((MOVED_VC + 1))" ]
-# with a merge to push, a moved main stops the release before anything is published
-MAIN_MOVED_JSON="{\"version\": \"v0-ci1\", \"versionCode\": $MOVED_VC}" scenario moved-merge "" "" ""
-check "merge to push, main moved: refused" bash -c '[ "$1" != 0 ] && grep -q "push of the merge failed" "$2"' _ "$RC" "$S/out"
-check "merge to push, main moved: nothing published, draft deleted" bash -c '! grep -q "^PATCH " "$1" && grep -qx "DELETE $2/releases/1 auth" "$1"' _ "$S/calls" "$A"
 
 # ---------- every other refusal of the release step ----------
 # before the draft: build outputs that do not hold up, versionCode rules; each stops with its
 # own message, makes no draft and leaves no header file
 
-up_sha() { sed -n 2p .ci-out/src; }
-rebundle() {
-  rm -f .ci-out/merge.bundle
-  "$REAL_GIT" bundle create -q .ci-out/merge.bundle "$BASE..main" &&
-    printf '%s\n%s\n' "$("$REAL_GIT" rev-parse HEAD)" "$1" > .ci-out/src
-}
-t_desc_link() { rm -f .ci-out/desc && ln -s src .ci-out/desc; }
-t_bad_src() { printf 'example\n%s\n' "$(up_sha)" > .ci-out/src; }
-t_bad_up() { printf '%s\nexample\n' "$(sed -n 1p .ci-out/src)" > .ci-out/src; }
-t_up_off() { printf '%s\n%s\n' "$(sed -n 1p .ci-out/src)" "$BASE" > .ci-out/src; }
-t_no_bundle() { rm -f .ci-out/merge.bundle; }
-t_tip() { u=$(up_sha); printf '%s\n%s\n' "$u" "$u" > .ci-out/src; }
-t_parents() {
-  u=$(up_sha)
-  "$REAL_GIT" checkout -q -B main "$BASE" && echo "example" >> LICENSE &&
-    "$REAL_GIT" commit -q -am "example single parent" && rebundle "$u"
-}
-t_tree() { u=$(up_sha); echo "example" >> LICENSE && "$REAL_GIT" commit -q --amend -a --no-edit && rebundle "$u"; }
-t_message() { u=$(up_sha); "$REAL_GIT" commit -q --amend -m "Merge example" -m "Text generated by an example tool" && rebundle "$u"; }
+t_desc_link() { rm -f .ci-out/desc && ln -s module.zip .ci-out/desc; }
 t_zip_noprop() { python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("LICENSE", "example\n")' .ci-out/module.zip; }
 t_zip_badvc() { python3 -I -c 'import re, sys, zipfile
@@ -559,14 +552,16 @@ refused_early() {
   check "$1: header file removed" tmp_empty
 }
 TAMPER=t_desc_link scenario desc-link "" "" ""; refused_early "build desc planted as a link" "/.ci-out/desc is not a regular file"
-TAMPER=t_bad_src scenario bad-src "" "" ""; refused_early "built sha not a sha" "bad source sha"
-TAMPER=t_bad_up scenario bad-up "" "" ""; refused_early "upstream sha not a sha" "bad upstream sha"
-TAMPER=t_up_off scenario up-off "" "" ""; refused_early "upstream sha not on upstream" "$BASE is not on upstream main"
-TAMPER=t_no_bundle scenario no-bundle "" "" ""; refused_early "merge bundle missing" "/.ci-out/merge.bundle is not a regular file"
-TAMPER=t_tip scenario tip "" "" ""; refused_early "bundle tip is not the built sha" "bundle tip differs from the built sha"
-TAMPER=t_parents scenario parents "" "" ""; refused_early "built commit is not the merge of base and upstream" "merge parents differ"
-TAMPER=t_tree scenario tree "" "" ""; refused_early "merge commit with another tree" "merge tree differs"
-TAMPER=t_message scenario message "" "" ""; refused_early "merge message with a generated note" "trailer in merge message"
+# the build user plants a source sha and a merge bundle (what older builds left): the release
+# reads no sha from the build and releases the dispatched commit
+t_src_planted() {
+  u=$("$REAL_GIT" rev-parse "$BASE^^2") &&
+    printf '%s\n%s\n' "$u" "$u" > .ci-out/src && "$REAL_GIT" bundle create -q .ci-out/merge.bundle main
+}
+TAMPER=t_src_planted scenario src-planted "" "" ""
+check "planted .ci-out/src and merge.bundle: released" [ "$RC" = 0 ]
+check "planted .ci-out/src and merge.bundle: update.json committed on the dispatched commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$BASE" ]
+check "planted .ci-out/src and merge.bundle: changelog of the dispatched commit" [ "$(origin_show .forgejo/update.json | json_get changelog)" = "$SERVER_URL/$REPOSITORY/raw/commit/$BASE/CHANGELOG.md" ]
 TAMPER=t_zip_noprop scenario zip-noprop "" "" ""; refused_early "zip without module.prop" "zip has no module.prop at its root"
 TAMPER=t_zip_badvc scenario zip-badvc "" "" ""; refused_early "zip versionCode not a number" "built versionCode '7x' is not a number"
 LAST_JSON='{"version": ' scenario lastjson "" "" ""; refused_early "update.json on main not JSON" ".forgejo/update.json on main is not valid JSON"
@@ -617,7 +612,7 @@ check "anonymous download differs: says why" died "anonymous download of $SERVER
 check "anonymous download differs: release kept" kept_published
 check "anonymous download differs: no update.json commit" not update_committed
 check "anonymous download differs: header file removed" tmp_empty
-NO_MERGE=1 REJECT_PUSH=1 scenario push-refused "" "" ""
+REJECT_PUSH=1 scenario push-refused "" "" ""
 check "update.json push refused: says why" died "push of update.json failed"
 check "update.json push refused: release kept" kept_published
 check "update.json push refused: main not moved" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$BASE" ]
