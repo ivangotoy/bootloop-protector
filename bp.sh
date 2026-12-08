@@ -207,7 +207,8 @@ case "$1" in
     # one item of the waiting rescue, as rescue-list prints it: switched on and taken off the list;
     # the rescue stays open while other items wait. Only an item on the list is touched
     item=$2
-    case "$item" in module:?*|script:/?*) ;; *) echo "Bad item"; exit 1 ;; esac
+    # one list line: a line break would match several lines
+    case "$item" in *"$NL"*) echo "Bad item"; exit 1 ;; module:?*|script:/?*) ;; *) echo "Bad item"; exit 1 ;; esac
     if [ ! -s "$BP_STATE/rescue.list" ] || ! grep -Fxq -e "$item" "$BP_STATE/rescue.list"; then
       echo "Not waiting for Restore: ${item#*:}"
       exit 1

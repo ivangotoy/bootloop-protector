@@ -887,6 +887,9 @@ check "restore-item of a module switched off by hand: refused, stays off" sh -c 
 run bp.sh restore-item example_b
 check "restore-item without module: or script: refused" sh -c '[ "$1" = 1 ] && grep -qx "Bad item" "$2"' sh "$?" "$R/out"
 cp "$DATA/state/rescue.list" "$R/list.before"
+run bp.sh restore-item "module:example_b
+module:example_off"
+check "restore-item with a line break refused, list unchanged" sh -c '[ "$1" = 1 ] && grep -qx "Bad item" "$2" && cmp -s "$3" "$4"' sh "$?" "$R/out" "$R/list.before" "$DATA/state/rescue.list"
 touch "$R/chmod.fail"
 run bp.sh restore-item "script:$ADB/service.d/example.sh"
 rc=$?
