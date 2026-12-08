@@ -41,7 +41,8 @@ It needs no internet, no other module and no build tools. It is pure shell plus 
 | **Soft reboot loop** | After the boot, zygote restarts 4 times within 5 minutes. A single soft reboot is normal and ignored. |
 | **SystemUI failure** | SystemUI restarts 3 times within 60 s, or stays down for 30 s. Can be switched off. |
 
-All limits can be changed in the WebUI.
+Failed boots, boot timeout and zygote restarts (also for the soft reboot loop) can be changed in the WebUI, and the
+SystemUI monitor can be switched off; the 5-minute soft reboot window and the SystemUI limits are fixed.
 
 ## Smart rescue
 

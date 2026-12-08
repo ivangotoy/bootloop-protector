@@ -78,6 +78,8 @@
   settings shown before; before, the settings showed "undefined" and a step started from the lowest value
 - WebUI: the items of a rescue show only real items; before, an error line in the answer was drawn as an item to
   restore
+- README: names the limits that can be changed in the WebUI; before, it said all of them can, also the fixed soft
+  reboot window and SystemUI limits
 
 ## v1.5
 
