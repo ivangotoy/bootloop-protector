@@ -714,7 +714,13 @@ run bp.sh restore
 run bp.sh status
 check "status without a rescue: only rescue_items=0 of the rescue lines, not gave up" sh -c '[ "$(grep "^rescue_" "$1")" = rescue_items=0 ] && grep -qx gaveup=0 "$1"' sh "$R/out"
 run bp.sh rescue-list
+rc=$?
 check "rescue-list without a rescue: prints nothing" [ ! -s "$R/out" ]
+check "rescue-list without a rescue: exits 0" [ "$rc" = 0 ]
+rm -f "$DATA/bp.log.old"
+run bp.sh log
+rc=$?
+check "log before a rotation (no bp.log.old): the log, exits 0" sh -c '[ "$1" = 0 ] && [ -s "$2" ] && cmp -s "$2" "$3"' sh "$rc" "$R/out" "$DATA/bp.log"
 
 # ---------- fallback and refusal branches (fork rows) ----------
 

@@ -64,6 +64,8 @@
   that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released
 - WebUI: Restore all, Keep disabled, Restart SystemUI, Disable all and Enable all show an answer that is not
   their own (a shell error, no answer) as an error; before, any answer showed as done
+- bp.sh rescue-list with nothing waiting and bp.sh log before the log was first rotated exit 0; before, they exited 1
+  for a good answer
 
 ## v1.5
 

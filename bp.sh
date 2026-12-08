@@ -194,7 +194,8 @@ case "$1" in
     ;;
 
   rescue-list)
-    cat "$BP_STATE/rescue.list" 2>/dev/null
+    # nothing waits: no lines, and still a good answer (exit 0)
+    if [ -e "$BP_STATE/rescue.list" ]; then cat "$BP_STATE/rescue.list"; fi
     ;;
 
   restore)
@@ -326,7 +327,10 @@ case "$1" in
     ;;
 
   log)
-    cat "$BP_LOG.old" "$BP_LOG" 2>/dev/null
+    # the older part only exists after a rotation: a missing file is no failure
+    for f in "$BP_LOG.old" "$BP_LOG"; do
+      if [ -e "$f" ]; then cat "$f" || exit 1; fi
+    done
     ;;
 
   save-log)
