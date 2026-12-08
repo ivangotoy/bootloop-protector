@@ -135,7 +135,28 @@ su -c 'cat /data/adb/bootloop-protector/bp.log'
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh save-log'
 ```
 
-Run `bp.sh` without arguments for the full list.
+All commands of `bp.sh` (without arguments it prints this list and exits 1):
+
+| Command | What it does | Prints |
+|---|---|---|
+| `status` | protection state | `key=value` lines: attempts, level, trust, watchers, rescue, log size |
+| `modules` | every module with its state | id, name, version, state, Never disable (0/1), tab-separated |
+| `scripts` | every general script with its state | folder, name, path, state, Never disable (0/1), tab-separated |
+| `conf` | the settings as they are used | `KEY=value` lines |
+| `set-conf KEY VALUE` | changes a setting, range checked | `ok`, or why not |
+| `allow-module ID 0\|1` | sets Never disable for a module | `ok`, or why not |
+| `allow-script NAME 0\|1` | sets Never disable for a general script | `ok`, or why not |
+| `rescue-list` | what waits for Restore | `module:ID` and `script:PATH` lines |
+| `restore` | switches on everything that waits, closes the rescue | how many items it re-enabled |
+| `restore-item module:ID\|script:PATH` | switches on one item that waits; the rescue stays open while others wait | what it re-enabled, or why not |
+| `dismiss` | closes the rescue, the items stay off | a confirmation |
+| `disable-all` | switches off every module and general script like a level 2 rescue | how many items it disabled |
+| `enable-all` | switches on every module and what a rescue switched off | how many modules it enabled |
+| `trust-now` | trusts what ran in this boot (refused while a rescue waits) | what stays new, or why not |
+| `restart-systemui` | restarts SystemUI, not counted as a crash | a confirmation |
+| `log` | the log, older part first | the log |
+| `save-log` | saves the log with a short report to Download | the name of the saved file |
+| `clear-log` | empties the log | a confirmation |
 
 ## Limits
 
