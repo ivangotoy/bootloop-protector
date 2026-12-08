@@ -121,6 +121,16 @@ async function run(name, answers, body) {
   });
   check('webui clear log without an answer: shown as an error, not as cleared', errToast(p));
   check('webui clear log without an answer: no unhandled rejection', p.unhandled.length === 0);
+  // the answer bp.sh gives when done (bp.sh clear-log) shows as cleared, any other answer as an error
+  for (const [what, ans, type, shown] of [['done', 'Log cleared.', 'ok', 'Log cleared'],
+    ['shell error', "sh: can't open '/data/adb/modules/bootloop-protector/bp.sh'", 'err', "sh: can't open '/data/adb/modules/bootloop-protector/bp.sh'"],
+    ['empty answer', '', 'err', 'No answer']]) {
+    p = await run('clear-log-' + what, { 'clear-log': ans, log: '', status: STATUS }, async (p) => {
+      const b = el('btn'); b.classList.add('arm'); b._label = '';
+      await p.ctx.clearLog(b);
+    });
+    check('webui clear log, ' + what + ': ' + type + ' toast', p.toasts.length === 1 && p.toasts[0][0] === type && p.toasts[0][1] === shown);
+  }
 
   const rescue = { 'rescue-list': lost() };
   p = await run('rescue', rescue, async (p) => {

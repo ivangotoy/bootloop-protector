@@ -792,8 +792,11 @@ async function saveLog(b) {
 }
 async function clearLog(b) {
   if (!armed(b, 'sure?')) return;
-  try { await bp('clear-log'); } catch (e) { toast('Clear failed: ' + (e.message || e), 'err'); return; }
-  await loadLog(); toast('Log cleared', 'ok'); loadStatus();
+  var out;
+  try { out = (await bp('clear-log')).trim(); } catch (e) { toast('Clear failed: ' + (e.message || e), 'err'); return; }
+  // the answer bp.sh gives when done: any other (a shell error, no answer) shows as an error
+  var last = out.split('\n').pop() || 'No answer', done = last === 'Log cleared.';
+  await loadLog(); toast(done ? 'Log cleared' : last, done ? 'ok' : 'err'); loadStatus();
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
