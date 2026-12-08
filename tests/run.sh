@@ -722,6 +722,56 @@ run bp.sh log
 rc=$?
 check "log before a rotation (no bp.log.old): the log, exits 0" sh -c '[ "$1" = 0 ] && [ -s "$2" ] && cmp -s "$2" "$3"' sh "$rc" "$R/out" "$DATA/bp.log"
 
+# every state bp.sh modules and scripts print (column 4, the WebUI badge) and the Never disable flag
+# (column 5): learning before a trusted setup, then self, trusted, changed, new, pending, removing,
+# disabled by hand and by a rescue; scripts trusted, changed, new, not executable and rescued
+setup cli-states
+add_mod example_kept
+add_mod example_hand
+add_script example.sh
+run bp.sh modules
+check "modules without a trusted setup: learning" hasx "$R/out" "example_kept	Example example_kept	v1	learning	0"
+run bp.sh scripts
+check "scripts without a trusted setup: learning" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	learning	0"
+add_mod example_pend
+add_mod example_upd
+add_mod example_rm
+add_mod example_resc
+add_mod example_chg
+add_script example_chg.sh
+add_script example_off.sh
+add_script example_resc.sh
+add_script example_keep.sh
+trust
+echo example_kept >> "$DATA/allowed-modules.txt"
+echo example_keep.sh >> "$DATA/allowed-scripts.txt"
+add_mod example_new
+add_mod example_chg v2
+mkdir -p "$ADB/modules_update/example_pend"
+touch "$ADB/modules/example_upd/update" "$ADB/modules/example_rm/remove" \
+  "$ADB/modules/example_hand/disable" "$ADB/modules/example_resc/disable"
+echo "# changed" >> "$ADB/service.d/example_chg.sh"
+add_script example_new.sh
+chmod 644 "$ADB/service.d/example_off.sh" "$ADB/service.d/example_resc.sh"
+printf 'module:example_resc\nscript:%s\n' "$ADB/service.d/example_resc.sh" > "$DATA/state/rescue.list"
+run bp.sh modules
+check "modules: this module is self" grep -q "^bootloop-protector	Bootloop Protector	[^	]*	self	0$" "$R/out"
+check "modules: trusted module with Never disable" hasx "$R/out" "example_kept	Example example_kept	v1	trusted	1"
+check "modules: in modules_update is pending" hasx "$R/out" "example_pend	Example example_pend	v1	pending	0"
+check "modules: with an update file is pending" hasx "$R/out" "example_upd	Example example_upd	v1	pending	0"
+check "modules: marked for removal is removing" hasx "$R/out" "example_rm	Example example_rm	v1	removing	0"
+check "modules: switched off by hand is disabled" hasx "$R/out" "example_hand	Example example_hand	v1	disabled	0"
+check "modules: switched off by a rescue is rescued" hasx "$R/out" "example_resc	Example example_resc	v1	rescued	0"
+check "modules: updated is changed, added is new" sh -c 'grep -qx "example_chg	Example example_chg	v2	changed	0" "$1" && grep -qx "example_new	Example example_new	v1	new	0" "$1"' sh "$R/out"
+check "modules: one line per module folder" [ "$(grep -c . "$R/out")" = 9 ]
+run bp.sh scripts
+check "scripts: trusted script with Never disable" hasx "$R/out" "service.d	example_keep.sh	$ADB/service.d/example_keep.sh	trusted	1"
+check "scripts: unchanged is trusted" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	trusted	0"
+check "scripts: changed is changed" hasx "$R/out" "service.d	example_chg.sh	$ADB/service.d/example_chg.sh	changed	0"
+check "scripts: added is new" hasx "$R/out" "service.d	example_new.sh	$ADB/service.d/example_new.sh	new	0"
+check "scripts: not executable is off" hasx "$R/out" "service.d	example_off.sh	$ADB/service.d/example_off.sh	off	0"
+check "scripts: switched off by a rescue is rescued" hasx "$R/out" "service.d	example_resc.sh	$ADB/service.d/example_resc.sh	rescued	0"
+
 # ---------- fallback and refusal branches (fork rows) ----------
 
 setup fork-pfd-gaveup-watch

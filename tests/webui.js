@@ -206,5 +206,31 @@ async function run(name, answers, body) {
     check('webui status ' + what + ': shows ' + text, p.els.statusText.textContent === text);
   }
 
+  // the Modules tab: the badge for each state bp.sh modules and scripts print (column 4), and the
+  // Never disable flag (column 5) as a switched-on toggle with its own badge
+  const BADGE = [
+    ['self', 'PROTECTOR', 'teal'], ['trusted', 'TRUSTED', 'ok'], ['learning', 'LEARNING', 'dim'], ['new', 'NEW', 'warn'],
+    ['changed', 'UPDATED', 'warn'], ['pending', 'REBOOT PENDING', 'purple'], ['disabled', 'DISABLED', 'dim'],
+    ['rescued', 'DISABLED BY RESCUE', 'bad'], ['removing', 'REMOVING', 'dim'],
+  ];
+  const mods = BADGE.map(([st]) => 'example_' + st + '\tExample ' + st + '\tv1\t' + st + '\t' + (st === 'trusted' ? 1 : 0)).join('\n') + '\n';
+  const scrs = [['off', 'NOT EXECUTABLE', 'dim'], ['rescued', 'DISABLED BY RESCUE', 'bad'], ['trusted', 'TRUSTED', 'ok']]
+    .map(([st]) => 'service.d\texample_' + st + '.sh\t/data/adb/service.d/example_' + st + '.sh\t' + st + '\t0').join('\n') + '\n';
+  p = await run('modules-badges', { modules: mods, scripts: scrs }, async (p) => { await p.ctx.loadModules(); });
+  const cards = String(p.els.modules.innerHTML).split('<div class="card ').slice(1);
+  for (const [st, label, cls] of BADGE) {
+    const c = cards.find((x) => x.includes('>Example ' + st + '<')) || '';
+    check('webui module ' + st + ': badge ' + label, c.includes('<span class="badge ' + cls + '">' + label + '</span>'));
+  }
+  const kept = cards.find((x) => x.includes('>Example trusted<')) || '';
+  check('webui module with Never disable: switch on, KEPT ON RESCUE badge', kept.includes('checked data-kind="module" data-key="example_trusted"') && kept.includes('KEPT ON RESCUE'));
+  check('webui module without Never disable: switch off, no KEPT ON RESCUE badge', cards.filter((x) => x.includes('KEPT ON RESCUE')).length === 1);
+  const scards = String(p.els.scripts.innerHTML).split('<div class="card ').slice(1);
+  for (const [st, label, cls] of [['off', 'NOT EXECUTABLE', 'dim'], ['rescued', 'DISABLED BY RESCUE', 'bad'], ['trusted', 'TRUSTED', 'ok']]) {
+    const c = scards.find((x) => x.includes('>example_' + st + '.sh<')) || '';
+    check('webui script ' + st + ': badge ' + label, c.includes('<span class="badge ' + cls + '">' + label + '</span>'));
+  }
+  check('webui module list: rescued first, then new and updated', cards.length === 9 && /Example rescued/.test(cards[0]) && /Example new/.test(cards[1]) && /Example changed/.test(cards[2]));
+
   process.exit(failed ? 1 : 0);
 })();
