@@ -11,7 +11,16 @@ SERVER_PID=""
 trap '[ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$W"' EXIT
 
 ok() { echo "ok   $1"; }
-bad() { echo "FAIL $1"; }
+# a FAIL row shows the end of the output of the run it checks (OUTLOG, set by each runner), once per
+# run: the scratch folder with that output is removed when the harness ends
+OUTLOG="" SHOWN=""
+bad() {
+  echo "FAIL $1"
+  [ -n "$OUTLOG" ] && [ -f "$OUTLOG" ] && [ "$OUTLOG" != "$SHOWN" ] || return 0
+  SHOWN=$OUTLOG
+  echo "     last lines of ${OUTLOG#"$W"/}:"
+  tail -n 20 "$OUTLOG" | sed 's/^/     | /'
+}
 check() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 not() { ! "$@"; }
 
@@ -69,7 +78,7 @@ chmod 755 "$W/unzip/unzip" "$W/nosleep/sleep"
 # scenario NAME CONF_LINES VERSION FAIL - fork main (BASE, upstream's one commit merged in)
 # from this tree, a build of BASE like the build step makes (it merges nothing), then the release
 scenario() {
-  S="$W/$1"
+  S="$W/$1" OUTLOG="$W/$1/out"
   RC=99
   mkdir -p "$S/seed" "$S/tmp" "$S/log" "$S/home"
   : > "$S/calls"
@@ -323,7 +332,7 @@ check "dispatch of a commit not on main: says why" grep -q "not in main" "$S/out
 # the low-speed limit; this run shortens only the time (no limit set here or in git config),
 # so the build step's fetch must fail on its own instead of hanging until the job timeout.
 
-S="$W/stall"
+S="$W/stall" OUTLOG="$W/stall/out"
 mkdir -p "$S/src" "$S/home"
 export HOME="$S/home" GIT_CONFIG_GLOBAL="$S/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
@@ -358,7 +367,7 @@ check "stalled upstream fetch: git reports the low-speed abort" grep -q "Operati
 # The caller exports names the script uses itself (WORK, OUT, BUILD_UID), a variable that must not
 # reach the build, a signing secret that must, and entries bash cannot un-export.
 
-S="$W/build"
+S="$W/build" OUTLOG="$W/build/out"
 mkdir -p "$S/src" "$S/bin" "$S/home"
 export HOME="$S/home" GIT_CONFIG_GLOBAL="$S/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
@@ -410,7 +419,7 @@ check "build step: build() keeps the caller's git low-speed time, gets the defau
 # link it left there. build() plays the untrusted build; V is a folder outside the build.
 # Optional: $3 = more conf lines, BUILD_PREP = function run in the work tree after its first commit.
 build_case() {
-  local d="$S/b-$1"
+  local d="$S/b-$1"; OUTLOG="$S/b-$1/log"
   rm -rf "$d"; mkdir -p "$d/work/.forgejo" "$d/v"
   cp "$REPO/.forgejo/module-ci.sh" "$d/work/.forgejo/"
   printf 'V=%s\nbuild() { %s; }\n%s\n' "$d/v" "$2" "${3:-}" > "$d/work/.forgejo/module-ci.conf"
@@ -469,6 +478,7 @@ BUILD_PREP=prep_merged build_case merged 'printf x > "$OUT/module.zip"' "UPSTREA
 UPSTREAM_BRANCH=main"
 check "build step, upstream merged in main: builds the dispatched commit" sh -c '[ "$1" = 0 ] && [ -f "$2/work/.ci-out/module.zip" ] && [ "$(git -C "$2/work" rev-parse HEAD)" = "$(cat "$2/base.sha")" ]' sh "$RC" "$D"
 check "build step, upstream merged in main: desc names upstream and its commit" sh -c '[ "$(cat "$1/work/.ci-out/desc")" = "file://$1/up@main $(cut -c1-12 "$1/up.sha")" ]' sh "$D"
+OUTLOG="$S/mode.log"
 (cd "$S" && PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 REPOSITORY=example/example_mod BASE_SHA=0 \
   timeout 60 bash "$REPO/.forgejo/module-ci.sh" example-mode "$S") > "$S/mode.log" 2>&1
 RC=$?
@@ -478,7 +488,7 @@ check "unknown mode: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: unknown mo
 # The same setpriv, env and chown stubs. The tree's tests/run.sh is a fixture that records how it
 # was started and exits with the given code; the caller exports a token that must not reach it.
 test_case() {
-  local d="$S/t-$1"
+  local d="$S/t-$1"; OUTLOG="$S/t-$1/log"
   rm -rf "$d"; mkdir -p "$d/work/tests"
   if [ "$2" != none ]; then
     printf '#!/bin/sh\n{ echo "pwd=$PWD"; echo "BP_TEST_SH=$BP_TEST_SH"; echo "TMPDIR=$TMPDIR"; echo "HOME=$HOME"; } > ran.log\n[ -d "$TMPDIR" ] && echo tmp-exists >> ran.log\nexit %s\n' "$2" > "$d/work/tests/run.sh"
@@ -575,7 +585,7 @@ check "sidecar with a wrong hash: says why" grep -qF "sidecar example.bin.sha256
 check "sidecar with a wrong hash: no draft, nothing published" nothing_started
 check "sidecar with a wrong hash: header file removed" tmp_empty
 # no token: stops before any forge or git call
-S="$W/no-token"
+S="$W/no-token" OUTLOG="$W/no-token/out"
 mkdir -p "$S/log" "$S/tmp"
 (cd "$S" && PATH="$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL=http://127.0.0.1:1 REPOSITORY="$REPOSITORY" \
   BASE_SHA=0 RELEASE_TOKEN="" RUN_NUMBER="$RUN_NUMBER" bash "$REPO/.forgejo/module-ci.sh" release "$S") > "$S/out" 2>&1
