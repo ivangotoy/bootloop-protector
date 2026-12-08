@@ -3,11 +3,13 @@
 #
 #   module-ci.sh build <workdir>    no forge token: merge upstream, build the zip
 #                                   (the build runs as an unprivileged user)
+#   module-ci.sh test <workdir>     no forge token: the built tree's tests/run.sh as the
+#                                   build user; a failing suite stops the release
 #   module-ci.sh release <workdir>  forge token: version + updateJson into the zip,
 #                                   draft -> upload -> download back and verify ->
 #                                   push merge -> publish -> commit update.json
 # The release step runs this script and the config as fetched from the dispatched
-# commit, never the copies in the build workspace. A failure before publish
+# commit, never the copies in the build workspace; the test step runs a copy root took at checkout. A failure before publish
 # deletes the draft once the forge confirms it is still one (a lost reply to the
 # draft request is logged instead). The merge with upstream is pushed to main right before the
 # publish call, so a failure before that push pushes nothing, and a failed
@@ -125,6 +127,24 @@ if [ "$MODE" = build ]; then
     rm -f "$OUT/desc"
     printf '%s\n' "$DESC" > "$OUT/desc"
     log "build done"
+    exit 0
+fi
+
+if [ "$MODE" = test ]; then
+    # the tree the build step merged and built, run by the build user with a fresh HOME and
+    # TMPDIR outside the tree (the suite copies the tree); bash runs the module scripts, as the
+    # image's sh may be dash, which cannot. The suite needs no network: forge and git remotes
+    # are local fakes
+    [ -f "$WORK/tests/run.sh" ] || die "no tests/run.sh in $WORK"
+    TEST_TMP="$(mktemp -d)"
+    chown "$BUILD_UID:$BUILD_UID" "$TEST_TMP"
+    log "testing $WORK as uid $BUILD_UID"
+    ( cd "$WORK" && exec env -i PATH="$PATH" HOME="$TEST_TMP" TMPDIR="$TEST_TMP" LANG=C.UTF-8 BP_TEST_SH=bash \
+        setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups sh tests/run.sh ) || test_rc=$?
+    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    rm -rf "$TEST_TMP"
+    [ "${test_rc:-0}" = 0 ] || die "tests failed"
+    log "tests passed"
     exit 0
 fi
 

@@ -1294,8 +1294,9 @@ else
   skip "workflow git low-speed check (no python3 yaml)"
 fi
 
-# the job builds the dispatched commit even when main has moved since: the steps whose run text
-# clones or calls `module-ci.sh build` run against a local bare repo whose main has a commit after
+# the job builds and tests the dispatched commit even when main has moved since: the steps whose run
+# text clones or calls `module-ci.sh build` or `module-ci-root.sh test` (root's copy taken at checkout,
+# in that order) run against a local bare repo whose main has a commit after
 # BASE_SHA. The fixture's .forgejo/module-ci.sh is a marker script that records which commit's copy
 # ran; the real pipeline is never reachable from here. Run blocks are read without PyYAML.
 wf_dispatched() {
@@ -1328,17 +1329,18 @@ for l in open(sys.argv[1]).read().split("\n"):
             cur["in"] = False
 for st in steps:
     text = "\n".join(st["run"])
-    if "git clone" in text or "module-ci.sh build" in text:
+    if "git clone" in text or "module-ci.sh build" in text or "module-ci-root.sh test" in text:
         print("(\n" + text + "\n)")
 PY
   : > "$_wf/marker.log"
   (cd "$_wf/job" && env SERVER_URL="file://$_wf/forge" REPOSITORY=owner/repo BASE_SHA="$_base" \
     MARKER_LOG="$_wf/marker.log" sh "$_wf/steps.sh") > "$_wf/out.log" 2>&1 || { tail -n 2 "$_wf/out.log"; return 1; }
-  [ "$(git -C "$_wf/job/src" rev-parse HEAD)" = "$_base" ] && [ "$(cat "$_wf/marker.log")" = "dispatched build src" ] \
+  [ "$(git -C "$_wf/job/src" rev-parse HEAD)" = "$_base" ] && [ "$(cat "$_wf/marker.log")" = "dispatched build src
+dispatched test src" ] \
     || { echo "     ran: $(tr '\n' ';' < "$_wf/marker.log")"; return 1; }
 }
 if command -v python3 >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
-  check "workflow: checkout and build use the dispatched commit after main moved" wf_dispatched
+  check "workflow: checkout, build and test use the dispatched commit after main moved" wf_dispatched
 else
   skip "workflow dispatched-commit check (needs python3 and git)"
 fi

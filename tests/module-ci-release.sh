@@ -460,6 +460,35 @@ check "build step, merge conflict with upstream: stops before the build" not gre
 RC=$?
 check "unknown mode: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: unknown mode example-mode" "$2"' sh "$RC" "$S/mode.log"
 
+# ---------- test step: the built tree's suite as the build user ----------
+# The same setpriv, env and chown stubs. The tree's tests/run.sh is a fixture that records how it
+# was started and exits with the given code; the caller exports a token that must not reach it.
+test_case() {
+  local d="$S/t-$1"
+  rm -rf "$d"; mkdir -p "$d/work/tests"
+  if [ "$2" != none ]; then
+    printf '#!/bin/sh\n{ echo "pwd=$PWD"; echo "BP_TEST_SH=$BP_TEST_SH"; echo "TMPDIR=$TMPDIR"; echo "HOME=$HOME"; } > ran.log\n[ -d "$TMPDIR" ] && echo tmp-exists >> ran.log\nexit %s\n' "$2" > "$d/work/tests/run.sh"
+  fi
+  : > "$S/setpriv-kills"; rm -f "$S/build-env"
+  (cd "$d" && env -u WORK -u OUT -u BUILD_UID PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
+    REPOSITORY=example/example_mod BASE_SHA=0 RELEASE_TOKEN="$TOKEN" EXAMPLE_CALLER_VAR=1 \
+    timeout 60 bash "$REPO/.forgejo/module-ci.sh" test "$d/work") > "$d/log" 2>&1
+  RC=$?; D=$d
+}
+test_case pass 0
+check "test step: exits 0 when the suite passes" [ "$RC" = 0 ]
+check "test step: the suite ran in the built tree with bash for the module scripts" sh -c 'grep -qx "pwd=$2" "$1" && grep -qx "BP_TEST_SH=bash" "$1"' sh "$D/work/ran.log" "$D/work"
+check "test step: the suite ran as the build user" bash -c '[ "$(head -n 2 "$1" | tr "\n" " ")" = "sh tests/run.sh " ]' _ "$S/setpriv-argv"
+check "test step: the suite gets exactly HOME, TMPDIR, PATH, LANG and BP_TEST_SH" bash -c '[ "$(cut -d= -f1 "$1" 2>/dev/null | LC_ALL=C sort | tr "\n" " ")" = "BP_TEST_SH HOME LANG PATH TMPDIR " ]' _ "$S/build-env"
+check "test step: the token does not reach the suite" not grep -qF -e "$TOKEN" "$S/build-env"
+check "test step: TMPDIR outside the tree, existing during the run, removed after" bash -c 't=$(sed -n "s/^TMPDIR=//p" "$1"); [ -n "$t" ] && case "$t" in "$2"/*) false ;; esac && grep -qx tmp-exists "$1" && [ ! -e "$t" ]' _ "$D/work/ran.log" "$D/work"
+check "test step: the build user's processes are killed after the suite" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+test_case fail 1
+check "test step, failing suite: exits non-zero and says so" sh -c '[ "$1" != 0 ] && grep -q "ERROR: tests failed" "$2"' sh "$RC" "$D/log"
+check "test step, failing suite: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+test_case none none
+check "test step, no tests/run.sh: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: no tests/run.sh" "$2"' sh "$RC" "$D/log"
+
 # ---------- versionCode above the last published release ----------
 # update.json at the dispatched commit already holds what offset alone would give
 LAST_JSON="{\"version\": \"v0-ci1\", \"versionCode\": $((BUILT_VC + 3))}"

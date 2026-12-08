@@ -25,6 +25,8 @@ jobs:
           set -eu
           git clone -q --branch main "$SERVER_URL/$REPOSITORY.git" src
           git -C src checkout -q --detach "$BASE_SHA"
+          # root's own copy for the test step: the build hands src to the build user
+          cp src/.forgejo/module-ci.sh module-ci-root.sh
       - name: Build (no forge token, unprivileged build user)
         env:
           SERVER_URL: ${{ github.server_url }}
@@ -33,6 +35,14 @@ jobs:
         run: |
           set -eu
           bash src/.forgejo/module-ci.sh build src
+      - name: Test (script from the dispatched commit, suite as the build user; a failure stops the release)
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          bash module-ci-root.sh test src
       - name: Release (script and config from the dispatched commit)
         env:
           RELEASE_TOKEN: ${{ secrets.MODULE_RELEASE_TOKEN }}

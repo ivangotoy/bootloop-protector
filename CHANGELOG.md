@@ -52,6 +52,8 @@
 - Restore and Enable all count only what they switched back on; before, a script that already ran again (switched
   on by hand, or listed twice) or an item that could not be switched on was counted, and a script listed twice was
   logged twice
+- Releases (fork build) run the off-device tests on the built tree first, as the unprivileged build user; a failing
+  test stops the release
 
 ## v1.5
 
