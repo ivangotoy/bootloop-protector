@@ -76,6 +76,8 @@
   always said "Log cleared"
 - WebUI: a settings read that gets no settings back (a shell error, no answer) is shown as an error and keeps the
   settings shown before; before, the settings showed "undefined" and a step started from the lowest value
+- WebUI: the items of a rescue show only real items; before, an error line in the answer was drawn as an item to
+  restore
 
 ## v1.5
 

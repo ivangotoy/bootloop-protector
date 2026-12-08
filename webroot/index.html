@@ -566,7 +566,10 @@ async function renderRescue(st) {
   _rescueKey = key;
   var list;
   try { list = await bp('rescue-list'); } catch (e) { _rescueKey = ''; return; }
-  $('rescueItems').innerHTML = (list || '').split('\n').filter(Boolean).map(function (l) {
+  // only lines restore-item takes (a shell error is no item); none while items wait: asked again
+  var lines = (list || '').split('\n').filter(function (l) { return /^(module:.|script:\/)/.test(l); });
+  if (!lines.length) _rescueKey = '';
+  $('rescueItems').innerHTML = lines.map(function (l) {
     var v = l.indexOf('script:') === 0 ? l.slice(7).split('/').pop() + ' (script)' : l.replace(/^module:/, '');
     return '<button class="ritem" type="button" data-item="' + esc(l) + '" onclick="restoreItem(this)">' + esc(v) + '</button>';
   }).join('');

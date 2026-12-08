@@ -154,6 +154,19 @@ async function run(name, answers, body) {
     check('webui clear log, ' + what + ': ' + type + ' toast', p.toasts.length === 1 && p.toasts[0][0] === type && p.toasts[0][1] === shown);
   }
 
+  // an answer of rescue-list that holds no item (a shell error): no item button for it, asked again at
+  // the next refresh
+  const rescueErr = { 'rescue-list': "cat: /data/adb/bootloop-protector/state/rescue.list: Permission denied\n" };
+  p = await run('rescue-error', rescueErr, async (p) => {
+    const st = { rescue_items: '1', rescue_time: '1700000000', rescue_level: '1', rescue_reason: 'example' };
+    await p.ctx.renderRescue(st);
+    p.first = String((p.els.rescueItems || {}).innerHTML || '');
+    rescueErr['rescue-list'] = 'module:example_mod\n';
+    await p.ctx.renderRescue(st);
+  });
+  check('webui rescue items, answer without an item: no item button drawn for it', !p.first.includes('Permission denied') && !p.first.includes('ritem'));
+  check('webui rescue items, answer without an item: asked again at the next refresh', String((p.els.rescueItems || {}).innerHTML).includes('data-item="module:example_mod"'));
+
   const rescue = { 'rescue-list': lost() };
   p = await run('rescue', rescue, async (p) => {
     const st = { rescue_items: '1', rescue_time: '1700000000', rescue_level: '1', rescue_reason: 'example' };
