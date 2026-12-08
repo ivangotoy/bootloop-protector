@@ -174,6 +174,25 @@ async function run(name, answers, body) {
     check('webui restore one item, ' + what + ': ' + type + ' toast', p.toasts.length > 0 && p.toasts[0][0] === type && p.toasts[0][1] === ans);
   }
 
+  // the other tap-twice actions: the answer bp.sh gives when done shows as done, any other answer
+  // (a shell error, no answer) as an error
+  const ACTIONS = [
+    ['restoreAll', 'restore', 'Re-enabled 2 item(s). Reboot to apply.'],
+    ['keepDisabled', 'dismiss', 'Rescue closed. The items stay disabled.'],
+    ['restartUi', 'restart-systemui', 'SystemUI restarted.'],
+    ['disableAll', 'disable-all', 'Disabled 3 item(s). Reboot to apply.'],
+    ['enableAll', 'enable-all', 'Enabled 1 module(s). Reboot to apply.'],
+  ];
+  for (const [fn, cmd, done] of ACTIONS) {
+    for (const [what, ans, type] of [['done', done, 'ok'], ['shell error', "sh: can't open '/data/adb/modules/bootloop-protector/bp.sh'", 'err'], ['empty answer', '', 'err']]) {
+      p = await run(fn + '-' + what, { [cmd]: ans, status: STATUS, modules: '', scripts: '' }, async (p) => {
+        const b = el('btn'); b.classList.add('arm'); b._label = '';
+        await p.ctx[fn](b);
+      });
+      check('webui ' + cmd + ', ' + what + ': ' + type + ' toast', p.toasts.length > 0 && p.toasts[0][0] === type && p.toasts[0][1] === (ans || 'No answer'));
+    }
+  }
+
   // the status bar for each state bp.sh status reports
   const STATES = [
     ['gave up', 'gaveup=1\nrescue_items=0\nboot_completed=1\ntrusted=1\n', 'Gave up'],

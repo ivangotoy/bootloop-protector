@@ -62,6 +62,8 @@
   test stops the release
 - Releases (fork build) no longer merge upstream changes on their own: a release stops when upstream has commits
   that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released
+- WebUI: Restore all, Keep disabled, Restart SystemUI, Disable all and Enable all show an answer that is not
+  their own (a shell error, no answer) as an error; before, any answer showed as done
 
 ## v1.5
 
