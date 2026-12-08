@@ -66,6 +66,8 @@
   their own (a shell error, no answer) as an error; before, any answer showed as done
 - bp.sh rescue-list with nothing waiting and bp.sh log before the log was first rotated exit 0; before, they exited 1
   for a good answer
+- Help and README: the command to read the log is bp.sh log, which also shows the older part kept after a
+  rotation; before, it was cat bp.log, which missed it
 
 ## v1.5
 

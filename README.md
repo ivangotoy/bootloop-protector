@@ -128,8 +128,8 @@ su -c 'sh /data/adb/modules/bootloop-protector/bp.sh restore-item module:example
 # (refused while a rescue waits for Restore: restore first)
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh trust-now'
 
-# read the log
-su -c 'cat /data/adb/bootloop-protector/bp.log'
+# read the log (older part first, also after a rotation)
+su -c 'sh /data/adb/modules/bootloop-protector/bp.sh log'
 
 # save the log with a short report to Download
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh save-log'
