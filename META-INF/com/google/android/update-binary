@@ -27,7 +27,8 @@ require_new_magisk() {
 # ---------- recovery rescue ----------
 
 ID=bootloop-protector
-DATA=/data/adb/bootloop-protector
+ADB="${BP_ROOT:-}/data/adb"
+DATA=$ADB/bootloop-protector
 LIST=$DATA/state/rescue.list
 
 clean_list() {
@@ -63,17 +64,17 @@ recovery_rescue() {
   ui_print "  Bootloop Protector - recovery rescue"
   ui_print " "
   mount /data 2>/dev/null
-  if [ ! -d /data/adb ]; then
+  if [ ! -d "$ADB" ]; then
     ui_print "! /data/adb is not reachable. Is /data decrypted?"
     exit 1
   fi
   mkdir -p "$DATA/state"
   before=$(cat "$LIST" 2>/dev/null | wc -l)
-  META=$(readlink /data/adb/metamodule 2>/dev/null)
+  META=$(readlink "$ADB/metamodule" 2>/dev/null)
   META=${META%/}
   META=${META##*/}
 
-  for d in /data/adb/post-fs-data.d /data/adb/post-mount.d /data/adb/service.d /data/adb/boot-completed.d; do
+  for d in "$ADB/post-fs-data.d" "$ADB/post-mount.d" "$ADB/service.d" "$ADB/boot-completed.d"; do
     [ -d "$d" ] || continue
     for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] && [ -x "$s" ] || continue
@@ -87,12 +88,12 @@ recovery_rescue() {
     done
   done
 
-  [ -d /data/adb/modules ] && disable_in /data/adb/modules
+  [ -d "$ADB/modules" ] && disable_in "$ADB/modules"
 
   # Older KernelSU / APatch keep modules in an image
-  for img in /data/adb/ksu/modules.img /data/adb/ap/modules.img; do
+  for img in "$ADB/ksu/modules.img" "$ADB/ap/modules.img"; do
     [ -f "$img" ] || continue
-    mnt=/data/local/tmp/bp-modules
+    mnt="${BP_ROOT:-}/data/local/tmp/bp-modules"
     mkdir -p "$mnt"
     if mount -t ext4 -o loop "$img" "$mnt" 2>/dev/null || mount "$img" "$mnt" 2>/dev/null; then
       ui_print "- Found $img"
@@ -126,8 +127,8 @@ if [ "$BOOTMODE" != true ]; then
 fi
 
 mount /data 2>/dev/null
-[ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
-. /data/adb/magisk/util_functions.sh
+[ -f "$ADB/magisk/util_functions.sh" ] || require_new_magisk
+. "$ADB/magisk/util_functions.sh"
 [ "$MAGISK_VER_CODE" -lt 20400 ] && require_new_magisk
 install_module
 exit 0

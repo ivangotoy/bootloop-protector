@@ -1312,25 +1312,61 @@ check "install, old allow lists: says what it kept" sh -c 'grep -qx -e "- Kept o
 check "install, old module leftovers removed" sh -c 'for f in "$1/YABP" "$1/service.d/.status.sh" "$1/systemui.monitor.disable" "$1/.tmp.lock" "$2/data/local/tmp/service.log"; do [ ! -e "$f" ] || exit 1; done' sh "$ADB" "$R"
 check "install, old module leftovers: counted" hasx "$R/out" "- Removed 5 leftover(s) of Yet Another Bootloop Protector"
 
-# update-binary refusals: they test the real /data/adb, so they only run where it does not exist;
-# mount is a stub that does nothing
+# ---------- update-binary (recovery rescue and the installer entry) ----------
+
+# run_ub [VAR=VALUE...] - the real update-binary as recovery starts it (OUTFD 1, so ui_print lines
+# land in out), on the fake /data; mount is a stub that only records the call and fails
 printf '#!/bin/sh\necho "mount $*" >> "$STUB_R/calls"\nexit 1\n' > "$W/bin/mount"
 chmod 755 "$W/bin/mount"
-if [ -e /data/adb ]; then
-  skip "update-binary refusals (this host has /data/adb)"
-else
-  setup fork-ub-recovery-no-data
-  (cd "$R" && PATH="$W/bin:$PATH" STUB_R="$R" timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
-  rc=$?
-  check "recovery flash without /data/adb: exits 1" [ "$rc" = 1 ]
-  check "recovery flash without /data/adb: says why" hasx "$R/out" "ui_print ! /data/adb is not reachable. Is /data decrypted?"
-  check "recovery flash without /data/adb: tried to mount /data" hasx "$R/calls" "mount /data"
-  setup fork-ub-manager-no-magisk
-  (cd "$R" && PATH="$W/bin:$PATH" STUB_R="$R" BOOTMODE=true timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
-  rc=$?
-  check "install without the installer functions: exits 1" [ "$rc" = 1 ]
-  check "install without the installer functions: says why" hasx "$R/out" " Please install Magisk v20.4+! "
-fi
+run_ub() {
+  (cd "$R" && env PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" "$@" timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
+}
+
+setup fork-ub-recovery
+add_mod example_mod
+add_mod example_keep
+add_mod example_meta
+add_mod example_off
+ln -s ../modules/example_meta "$ADB/metamodule"
+touch "$ADB/modules/example_off/disable"
+echo example_keep >> "$DATA/allowed-modules.txt"
+add_script example.sh
+add_script keep.sh
+echo keep.sh >> "$DATA/allowed-scripts.txt"
+mkdir -p "$ADB/post-fs-data.d" "$ADB/ksu"
+printf '#!/system/bin/sh\n' > "$ADB/post-fs-data.d/.early.sh"
+chmod 755 "$ADB/post-fs-data.d/.early.sh"
+: > "$ADB/ksu/modules.img"
+echo module:example_prev > "$DATA/state/rescue.list"
+echo 2 > "$DATA/state/attempts"
+echo 1 > "$DATA/state/level"
+touch "$DATA/state/gaveup"
+run_ub
+check "recovery rescue: exits 0, says to reboot" sh -c '[ "$1" = 0 ] && grep -qx "ui_print - Done. Reboot the phone." "$2"' sh "$?" "$R/out"
+check "recovery rescue: module disabled, allowed module and metamodule kept" sh -c '[ -e "$1/example_mod/disable" ] && [ ! -e "$1/example_keep/disable" ] && [ ! -e "$1/example_meta/disable" ]' sh "$ADB/modules"
+check "recovery rescue: says what it kept" sh -c 'grep -qx "ui_print - Keeping example_keep (allowed)" "$1" && grep -qx "ui_print - Keeping example_meta (metamodule)" "$1"' sh "$R/out"
+check "recovery rescue: scripts of every folder disabled, hidden ones too, allowed script kept" sh -c '[ ! -x "$1/service.d/example.sh" ] && [ ! -x "$1/post-fs-data.d/.early.sh" ] && [ -x "$1/service.d/keep.sh" ]' sh "$ADB"
+check "recovery rescue: added to the waiting list, a module off by hand not listed" sh -c '[ "$(sort "$1")" = "$(printf "%s\n" module:example_mod module:example_prev "script:$2/post-fs-data.d/.early.sh" "script:$2/service.d/example.sh" | sort)" ]' sh "$DATA/state/rescue.list" "$ADB"
+check "recovery rescue: recorded as a level 2 rescue of what it switched off" sh -c '[ "$(cat "$1")" = "time=1700000001
+level=2
+reason=recovery flash
+count=3" ]' sh "$DATA/state/last-rescue"
+check "recovery rescue: counted fresh at level 2, gave-up mark removed" sh -c '[ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 2 ] && [ ! -e "$1/gaveup" ]' sh "$DATA/state"
+check "recovery rescue: logged" has "$DATA/bp.log" " [recovery] RESCUE from recovery flash"
+check "recovery rescue: a modules image that cannot be mounted is reported, its mount point removed" sh -c 'grep -qx "ui_print ! Could not mount $2/ksu/modules.img" "$1" && [ ! -e "$3/data/local/tmp/bp-modules" ]' sh "$R/out" "$ADB" "$R"
+run bp.sh status
+check "recovery rescue: the items wait for Restore" hasx "$R/out" "rescue_items=4"
+
+setup fork-ub-recovery-no-data
+rm -rf "$R/data"
+run_ub
+check "recovery flash without /data/adb: exits 1" [ $? = 1 ]
+check "recovery flash without /data/adb: says why" hasx "$R/out" "ui_print ! /data/adb is not reachable. Is /data decrypted?"
+check "recovery flash without /data/adb: tried to mount /data" hasx "$R/calls" "mount /data"
+setup fork-ub-manager-no-magisk
+run_ub BOOTMODE=true
+check "install without the installer functions: exits 1" [ $? = 1 ]
+check "install without the installer functions: says why" hasx "$R/out" " Please install Magisk v20.4+! "
 
 # trust-now while a rescue waits for Restore: the rescued items are off and would look new after
 # the restore, so it refuses and keeps the trusted setup
