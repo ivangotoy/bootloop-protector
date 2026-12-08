@@ -35,11 +35,13 @@ export PATH="$W/py:$PATH"
 cat > "$W/bin/curl" <<EOF
 #!/bin/sh
 f=\$(mktemp "\$MCI_LOG/curl.XXXXXX") && printf '%s\n' "\$@" > "\$f"
+[ -n "\${RELEASE_TOKEN+x}" ] && echo curl >> "\$MCI_LOG/token-env"
 exec "$REAL_CURL" "\$@"
 EOF
 cat > "$W/bin/git" <<EOF
 #!/bin/sh
 f=\$(mktemp "\$MCI_LOG/git.XXXXXX") && printf '%s\n' "\$@" > "\$f"
+[ -n "\${RELEASE_TOKEN+x}" ] && echo git >> "\$MCI_LOG/token-env"
 i=0
 while [ "\$i" -lt "\${GIT_CONFIG_COUNT:-0}" ]; do
   eval "k=\\\${GIT_CONFIG_KEY_\$i:-}"
@@ -256,6 +258,7 @@ sys.exit(not n or any(x.startswith(("tests/", ".forgejo/")) for x in n))' "$S/as
 check "release: root module.prop untouched without SYNC_ROOT_PROP" bash -c '[ "$1" = "$2" ]' _ "$(origin_show module.prop)" "$(cat "$REPO/module.prop")"
 
 check "release: token in no curl or git argv" no_token_in_argv
+check "release: RELEASE_TOKEN is in the environment of no curl or git call" bash -c 'ls "$1"/curl.* "$1"/git.* >/dev/null 2>&1 && [ ! -e "$1/token-env" ]' _ "$S/log"
 check "release: git clone and pushes get the token from the environment" bash -c 'grep -qx clone "$1" && [ "$(grep -cx push "$1")" = 2 ]' _ "$S/log/git-env-auth"
 check "release: header file removed after success" tmp_empty
 check "release: every curl call has --connect-timeout 30 --max-time 600" curl_timeouts
