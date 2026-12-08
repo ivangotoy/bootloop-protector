@@ -49,6 +49,9 @@
   and a boot loop it caused found nothing new for level 1 and switched off everything at level 2
 - WebUI log: "Volume Up pressed", "Not trusting this setup" and "Rescue closed" lines show amber instead of red like a
   rescue, and "No more reboots until a good boot." shows red instead of green like a good boot
+- Restore and Enable all count only what they switched back on; before, a script that already ran again (switched
+  on by hand, or listed twice) or an item that could not be switched on was counted, and a script listed twice was
+  logged twice
 
 ## v1.5
 
