@@ -648,6 +648,44 @@ run bp.sh enable-all
 check "enable-all: reports the modules it enabled" hasx "$R/out" "Enabled 2 module(s). Reboot to apply."
 check "enable-all: modules enabled" not disabled example_a
 
+# restore counts what it switched on: a script that runs already (switched on by hand, or listed
+# twice after a switch-off that failed) or one that cannot be switched on is not counted
+setup cli-restore-counts
+add_script example.sh
+add_script example_hand.sh
+touch "$R/chmod.fail"
+run bp.sh disable-all
+rm -f "$R/chmod.fail"
+run bp.sh disable-all
+chmod 755 "$ADB/service.d/example_hand.sh"
+run bp.sh restore
+check "restore: counts only the script it switched on" hasx "$R/out" "Re-enabled 1 item(s). Reboot to apply."
+check "restore: script listed twice is logged once" [ "$(grep -c "restored script $ADB/service.d/example.sh$" "$DATA/bp.log")" = 1 ]
+check "restore: script switched on by hand is not logged as restored" not has "$DATA/bp.log" "restored script $ADB/service.d/example_hand.sh"
+check "restore: the switched-off script runs again" executable example.sh
+add_script example.sh
+chmod 644 "$ADB/service.d/example.sh"
+echo "script:$ADB/service.d/example.sh" > "$DATA/state/rescue.list"
+touch "$R/chmod.fail"
+run bp.sh restore
+rm -f "$R/chmod.fail"
+check "restore, script cannot be switched on: not counted" hasx "$R/out" "Re-enabled 0 item(s). Reboot to apply."
+
+setup cli-restore-rm-fails
+add_mod example_mod
+touch "$ADB/modules/example_mod/disable"
+echo module:example_mod > "$DATA/state/rescue.list"
+if [ "$(id -u)" = 0 ]; then
+  skip "restore and enable-all, module folder not writable (root writes any folder)"
+else
+  chmod 555 "$ADB/modules/example_mod"
+  run bp.sh restore
+  check "restore, module cannot be switched on: not counted" hasx "$R/out" "Re-enabled 0 item(s). Reboot to apply."
+  run bp.sh enable-all
+  check "enable-all, module cannot be switched on: not counted" hasx "$R/out" "Enabled 0 module(s). Reboot to apply."
+  chmod 755 "$ADB/modules/example_mod"
+fi
+
 # ---------- fallback and refusal branches (fork rows) ----------
 
 setup fork-pfd-gaveup-watch

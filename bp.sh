@@ -222,7 +222,7 @@ case "$1" in
     en=0
     for m in "$MODULES_DIR"/*/; do
       m="${m%/}"
-      if [ -f "$m/disable" ]; then rm -f "$m/disable"; en=$((en + 1)); fi
+      if [ -f "$m/disable" ] && rm -f "$m/disable"; then en=$((en + 1)); fi
     done
     restore >/dev/null
     bp_log "Enabled all modules ($en)"

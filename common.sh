@@ -296,16 +296,16 @@ restore() {
       case "$line" in
         module:*)
           id="${line#module:}"
-          if [ -f "$MODULES_DIR/$id/disable" ]; then
-            rm -f "$MODULES_DIR/$id/disable"
+          # counted by whether it was switched on (like the rescue counts what it switched off)
+          if [ -f "$MODULES_DIR/$id/disable" ] && rm -f "$MODULES_DIR/$id/disable"; then
             bp_log "  restored module $id"
             n=$((n + 1))
           fi
           ;;
         script:*)
           s="${line#script:}"
-          if [ -f "$s" ]; then
-            chmod 755 "$s"
+          # a script that runs already (switched on by hand, or listed twice) is not counted again
+          if [ -f "$s" ] && [ ! -x "$s" ] && chmod 755 "$s"; then
             bp_log "  restored script $s"
             n=$((n + 1))
           fi
