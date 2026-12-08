@@ -121,6 +121,9 @@ su -c 'sh /data/adb/modules/bootloop-protector/bp.sh modules'
 # bring back what the last rescue disabled
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh restore'
 
+# bring back one item of it, as bp.sh rescue-list prints it (the rescue stays open while others wait)
+su -c 'sh /data/adb/modules/bootloop-protector/bp.sh restore-item module:example_mod'
+
 # trust what ran in this boot right away; what was switched on (or a script changed) since the boot stays new
 # (refused while a rescue waits for Restore: restore first)
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh trust-now'

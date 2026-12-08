@@ -203,6 +203,59 @@ case "$1" in
     echo "Re-enabled $RESTORE_COUNT item(s). Reboot to apply."
     ;;
 
+  restore-item)
+    # one item of the waiting rescue, as rescue-list prints it: switched on and taken off the list;
+    # the rescue stays open while other items wait. Only an item on the list is touched
+    item=$2
+    case "$item" in module:?*|script:/?*) ;; *) echo "Bad item"; exit 1 ;; esac
+    if [ ! -s "$BP_STATE/rescue.list" ] || ! grep -Fxq -e "$item" "$BP_STATE/rescue.list"; then
+      echo "Not waiting for Restore: ${item#*:}"
+      exit 1
+    fi
+    on=0
+    case "$item" in
+      module:*)
+        name=${item#module:}
+        if [ -f "$MODULES_DIR/$name/disable" ]; then
+          rm -f "$MODULES_DIR/$name/disable" || { echo "Could not switch on $name"; exit 1; }
+          on=1
+        fi
+        ;;
+      script:*)
+        s=${item#script:}
+        name=${s##*/}
+        if [ -f "$s" ] && [ ! -x "$s" ]; then
+          chmod 755 "$s" || { echo "Could not switch on $name"; exit 1; }
+          on=1
+        fi
+        ;;
+    esac
+    [ "$on" = 1 ] && bp_log "  restored ${item%%:*} ${item#*:}"
+    # grep exits 1 when no line is left; a copy cut short by a full /data is caught by its line count
+    # (busybox grep does not report a failed write in its exit status)
+    keep=$(( $(grep -c '' "$BP_STATE/rescue.list") - $(grep -Fxc -e "$item" "$BP_STATE/rescue.list") ))
+    grep -Fxv -e "$item" "$BP_STATE/rescue.list" > "$BP_STATE/rescue.list.tmp"
+    if [ "$?" -gt 1 ] || [ "$(grep -c '' "$BP_STATE/rescue.list.tmp")" != "$keep" ] ||
+      ! mv -f "$BP_STATE/rescue.list.tmp" "$BP_STATE/rescue.list"; then
+      rm -f "$BP_STATE/rescue.list.tmp"
+      echo "Could not write rescue.list"
+      exit 1
+    fi
+    if [ "$on" = 1 ]; then msg="Re-enabled $name. Reboot to apply."; else msg="$name is on already; taken off the rescue."; fi
+    # like Restore: counted fresh, so a boot loop from the item switched on rescues it again
+    rm -f "$BP_STATE/gaveup"
+    state_set attempts 0
+    state_set level 0
+    if [ ! -s "$BP_STATE/rescue.list" ]; then
+      # nothing else waits: closed like a Restore
+      rm -f "$BP_STATE/rescue.list" "$BP_STATE/last-rescue"
+      msg="$msg Nothing else waits: the rescue is closed."
+    fi
+    bp_log "Restore of one item: $item ($on re-enabled)"
+    refresh_desc
+    echo "$msg"
+    ;;
+
   dismiss)
     # Keep the rescued items disabled, just close the rescue
     rm -f "$BP_STATE/rescue.list" "$BP_STATE/last-rescue" "$BP_STATE/gaveup"
@@ -338,8 +391,8 @@ case "$1" in
   *)
     echo "Commands: status, modules, scripts, conf, set-conf KEY VALUE,"
     echo "          allow-module ID 0|1, allow-script NAME 0|1, rescue-list,"
-    echo "          restore, dismiss, disable-all, enable-all, trust-now,"
-    echo "          restart-systemui, log, save-log, clear-log"
+    echo "          restore, restore-item module:ID|script:PATH, dismiss, disable-all,"
+    echo "          enable-all, trust-now, restart-systemui, log, save-log, clear-log"
     exit 1
     ;;
 esac

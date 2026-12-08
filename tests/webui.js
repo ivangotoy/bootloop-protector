@@ -155,6 +155,25 @@ async function run(name, answers, body) {
     check('webui log line coloured ' + cls + ':' + text, body.includes('<span class="log-line ' + cls + '"><span class="ts">01-01 10:00:00 ' + line.slice(1, line.indexOf(']')) + '</span>' + text + '</span>'));
   }
 
+  // one rescued item: drawn as a button that asks for restore-item with the quoted list line; the
+  // answer decides the toast colour
+  p = await run('rescue-items', { 'rescue-list': "module:example_mod\nscript:/data/adb/service.d/it's.sh\n" }, async (p) => {
+    await p.ctx.renderRescue({ rescue_items: '2', rescue_time: '1700000000', rescue_level: '2', rescue_reason: 'example' });
+  });
+  check('webui rescue items: each item is a button for that list line', String(p.els.rescueItems.innerHTML).includes('data-item="module:example_mod" onclick="restoreItem(this)">example_mod</button>') &&
+    String(p.els.rescueItems.innerHTML).includes('data-item="script:/data/adb/service.d/it&#39;s.sh"'));
+  for (const [what, ans, type] of [['switched on', 'Re-enabled example_mod. Reboot to apply.', 'ok'], ['on already', 'example_mod is on already; taken off the rescue.', 'ok'], ['refused', 'Not waiting for Restore: example_mod', 'err'], ['failed', 'Could not switch on example_mod', 'err']]) {
+    p = await run('restore-item-' + what, { 'restore-item': ans, status: STATUS, modules: '', scripts: '' }, async (p) => {
+      const sent = [], orig = p.ctx.bp;
+      p.ctx.bp = (a, ms) => { sent.push(String(a)); return orig(a, ms); };
+      p.sent = sent;
+      const b = el('btn'); b.classList.add('arm'); b._label = ''; b.dataset = { item: "script:/data/adb/service.d/it's.sh" };
+      await p.ctx.restoreItem(b);
+    });
+    check('webui restore one item, ' + what + ': sends restore-item with the quoted line', p.sent[0] === "restore-item 'script:/data/adb/service.d/it'\\''s.sh'");
+    check('webui restore one item, ' + what + ': ' + type + ' toast', p.toasts.length > 0 && p.toasts[0][0] === type && p.toasts[0][1] === ans);
+  }
+
   // the status bar for each state bp.sh status reports
   const STATES = [
     ['gave up', 'gaveup=1\nrescue_items=0\nboot_completed=1\ntrusted=1\n', 'Gave up'],

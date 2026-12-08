@@ -860,6 +860,64 @@ echo 3 > "$DATA/state/attempts"
 run post-fs-data.sh
 check "card after a rescue of one script: names the script" has "$MOD/module.prop" ": example.sh (script) disabled (level 2). Tap Action to restore it."
 
+# restore-item: one item of the waiting rescue at a time; only an item on the list is touched,
+# the rescue stays open (and trust-now refused) until nothing waits
+setup fork-cli-restore-item
+add_mod example_a
+add_mod example_b
+add_mod example_off
+add_script example.sh
+trust
+touch "$ADB/modules/example_off/disable"
+run bp.sh disable-all
+run bp.sh restore-item module:example_a
+check "restore-item: says what it switched on" hasx "$R/out" "Re-enabled example_a. Reboot to apply."
+check "restore-item: that module is on, the others stay off" sh -c '[ ! -e "$1/example_a/disable" ] && [ -e "$1/example_b/disable" ] && [ -e "$1/example_off/disable" ]' sh "$ADB/modules"
+check "restore-item: only that line leaves the list, the rescue stays open" sh -c '! grep -qx module:example_a "$1/rescue.list" && grep -qx module:example_b "$1/rescue.list" && grep -qx "script:$2" "$1/rescue.list" && [ -f "$1/last-rescue" ]' sh "$DATA/state" "$ADB/service.d/example.sh"
+check "restore-item: the card shows what still waits" has "$MOD/module.prop" ": 2 item(s) disabled (level 2). Tap Action to restore them."
+check "restore-item: logged" has "$DATA/bp.log" "restored module example_a"
+run bp.sh trust-now
+check "restore-item, items still wait: trust-now refused" [ $? = 1 ]
+run bp.sh restore-item module:example_a
+rc=$?
+check "restore-item of an item not waiting: refused with exit 1" sh -c '[ "$1" = 1 ] && grep -qx "Not waiting for Restore: example_a" "$2"' sh "$rc" "$R/out"
+run bp.sh restore-item module:example_off
+rc=$?
+check "restore-item of a module switched off by hand: refused, stays off" sh -c '[ "$1" = 1 ] && [ -e "$2/disable" ]' sh "$rc" "$ADB/modules/example_off"
+run bp.sh restore-item example_b
+check "restore-item without module: or script: refused" sh -c '[ "$1" = 1 ] && grep -qx "Bad item" "$2"' sh "$?" "$R/out"
+cp "$DATA/state/rescue.list" "$R/list.before"
+touch "$R/chmod.fail"
+run bp.sh restore-item "script:$ADB/service.d/example.sh"
+rc=$?
+rm -f "$R/chmod.fail"
+check "restore-item, script cannot be switched on: exit 1, says so, stays listed and off" sh -c '[ "$1" = 1 ] && grep -qx "Could not switch on example.sh" "$2" && cmp -s "$3" "$4" && [ ! -x "$5" ]' sh "$rc" "$R/out" "$R/list.before" "$DATA/state/rescue.list" "$ADB/service.d/example.sh"
+run_nofsz bp.sh restore-item module:example_b
+check "restore-item, list cannot be written: exit 1, says so, list unchanged, no temp copy" sh -c 'grep -qx "Could not write rescue.list" "$1" && grep -qx "exit 1" "$1" && cmp -s "$2" "$3" && [ ! -e "$3.tmp" ]' sh "$R/out" "$R/list.before" "$DATA/state/rescue.list"
+run bp.sh restore-item module:example_b
+check "restore-item of a module that is on already (switched on before the list write failed): taken off the list" sh -c 'grep -qx "example_b is on already; taken off the rescue." "$1" && ! grep -qx module:example_b "$2"' sh "$R/out" "$DATA/state/rescue.list"
+check "restore-item, one item left: the card names it" has "$MOD/module.prop" ": example.sh (script) disabled (level 2). Tap Action to restore it."
+run bp.sh restore-item "script:$ADB/service.d/example.sh"
+check "restore-item of the last item: switched on, rescue closed" sh -c 'grep -qx "Re-enabled example.sh. Reboot to apply. Nothing else waits: the rescue is closed." "$1" && [ -x "$2" ]' sh "$R/out" "$ADB/service.d/example.sh"
+check "restore-item of the last item: nothing waits, counters reset" sh -c '[ ! -e "$1/rescue.list" ] && [ ! -e "$1/last-rescue" ] && [ ! -e "$1/gaveup" ] && [ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 0 ]' sh "$DATA/state"
+check "restore-item of the last item: card armed, module switched off by hand stays off" sh -c 'grep -q "description=🛡️ Armed" "$1" && [ -e "$2/disable" ]' sh "$MOD/module.prop" "$ADB/modules/example_off"
+
+# restore-item before the good boot was counted (level 2 used, gave up): the item switched on
+# loops the phone, and the next boot loop rescues it again next to what still waits
+setup fork-cli-restore-item-boot
+add_mod example_a
+add_mod example_b
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+touch "$DATA/state/gaveup"
+run bp.sh restore-item module:example_a
+check "restore-item: counted fresh like Restore" sh -c '[ ! -e "$1/gaveup" ] && [ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 0 ]' sh "$DATA/state"
+: > "$R/calls"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "restore-item, then a boot loop: the item is rescued again and reboots" sh -c '[ -e "$1/example_a/disable" ] && [ -e "$1/example_b/disable" ] && grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB/modules" "$R/calls"
+check "restore-item, then a boot loop: both items wait for Restore" sh -c 'grep -qx module:example_a "$1" && grep -qx module:example_b "$1"' sh "$DATA/state/rescue.list"
+
 # hidden scripts, also a name that starts with two dots, are listed, trusted and switched off like the others
 setup fork-cli-hidden-scripts
 add_script .example.sh
