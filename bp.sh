@@ -234,9 +234,9 @@ case "$1" in
     [ "$on" = 1 ] && bp_log "  restored ${item%%:*} ${item#*:}"
     # grep exits 1 when no line is left; a copy cut short by a full /data is caught by its line count
     # (busybox grep does not report a failed write in its exit status)
-    keep=$(( $(grep -c '' "$BP_STATE/rescue.list") - $(grep -Fxc -e "$item" "$BP_STATE/rescue.list") ))
+    keep=$(( $(grep -c . "$BP_STATE/rescue.list") - $(grep -Fxc -e "$item" "$BP_STATE/rescue.list") ))
     grep -Fxv -e "$item" "$BP_STATE/rescue.list" > "$BP_STATE/rescue.list.tmp"
-    if [ "$?" -gt 1 ] || [ "$(grep -c '' "$BP_STATE/rescue.list.tmp")" != "$keep" ] ||
+    if [ "$?" -gt 1 ] || [ "$(grep -c . "$BP_STATE/rescue.list.tmp")" != "$keep" ] ||
       ! mv -f "$BP_STATE/rescue.list.tmp" "$BP_STATE/rescue.list"; then
       rm -f "$BP_STATE/rescue.list.tmp"
       echo "Could not write rescue.list"
