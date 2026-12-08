@@ -68,6 +68,8 @@
   for a good answer
 - Help and README: the command to read the log is bp.sh log, which also shows the older part kept after a
   rotation; before, it was cat bp.log, which missed it
+- A rescue by flashing the zip in recovery writes what it switched off and how many items to the log, like a rescue
+  at boot; before, the log held one line without the items
 
 ## v1.5
 

@@ -1480,9 +1480,22 @@ reason=recovery flash
 count=3" ]' sh "$DATA/state/last-rescue"
 check "recovery rescue: counted fresh at level 2, gave-up mark removed" sh -c '[ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 2 ] && [ ! -e "$1/gaveup" ]' sh "$DATA/state"
 check "recovery rescue: logged" has "$DATA/bp.log" " [recovery] RESCUE from recovery flash"
+check "recovery rescue: logs what it switched off and how many, like a rescue at boot" sh -c '[ "$(sed -n "s/^[0-9-]* [0-9:]* \[recovery\] //p" "$1")" = "RESCUE from recovery flash
+  disabled script $2/post-fs-data.d/.early.sh
+  disabled script $2/service.d/example.sh
+  disabled module example_mod
+RESCUE done - 3 item(s) disabled" ]' sh "$DATA/bp.log" "$ADB"
 check "recovery rescue: a modules image that cannot be mounted is reported, its mount point removed" sh -c 'grep -qx "ui_print ! Could not mount $2/ksu/modules.img" "$1" && [ ! -e "$3/data/local/tmp/bp-modules" ]' sh "$R/out" "$ADB" "$R"
 run bp.sh status
 check "recovery rescue: the items wait for Restore" hasx "$R/out" "rescue_items=4"
+
+# a script that cannot be switched off is not logged as disabled
+setup fork-ub-recovery-chmod-fails
+add_script example.sh
+touch "$R/chmod.fail"
+run_ub
+rm -f "$R/chmod.fail"
+check "recovery rescue, script cannot be switched off: not logged as disabled" sh -c '[ -x "$1" ] && ! grep -q "disabled script" "$2" && grep -q " \[recovery\] RESCUE done - " "$2"' sh "$ADB/service.d/example.sh" "$DATA/bp.log"
 
 setup fork-ub-recovery-no-data
 rm -rf "$R/data"
