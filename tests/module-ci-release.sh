@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Offline end-to-end run of `.forgejo/module-ci.sh release` against tests/fake-forge.py.
 #   bash tests/module-ci-release.sh      (tests/run.sh calls it; prints ok/FAIL lines)
-# Needs bash, python3, git and curl. Nothing leaves 127.0.0.1: origin and upstream are
-# local bare repos (git url.insteadOf), the forge API is the fake server, and curl/git
-# are wrappers that log their argv before running the real tools.
+# Needs bash, python3, git and curl. Nothing leaves 127.0.0.1: origin is a local bare repo
+# (git url.insteadOf), the build cases' upstreams are local too, the forge API is the fake
+# server, and curl/git are wrappers that log their argv before running the real tools.
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d) || exit 1
@@ -75,7 +75,6 @@ scenario() {
   : > "$S/calls"
   export HOME="$S/home" GIT_CONFIG_GLOBAL="$S/gitconfig" GIT_CONFIG_NOSYSTEM=1
   printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
-  printf '[url "file://%s/upstream.git"]\n\tinsteadOf = https://github.com/nikakvo/bootloop-protector.git\n' "$S" >> "$GIT_CONFIG_GLOBAL"
   (cd "$REPO" && tar -c --exclude=./.git --exclude=./.ci-out .) | tar -x -C "$S/seed"
   [ -n "$2" ] && printf '%s\n' "$2" >> "$S/seed/.forgejo/module-ci.conf"
   # the fork's last published update.json: none unless LAST_JSON gives one
@@ -98,9 +97,7 @@ scenario() {
     echo "fork change" >> LICENSE
     "$REAL_GIT" commit -q -am "example fork change"
     "$REAL_GIT" init -q --bare "$S/origin.git"
-    "$REAL_GIT" init -q --bare "$S/upstream.git"
     "$REAL_GIT" push -q "$S/origin.git" main:refs/heads/main
-    "$REAL_GIT" push -q "$S/upstream.git" up:refs/heads/main
   ) || { bad "$1: fixture repos"; return 1; }
   BASE=$("$REAL_GIT" -C "$S/seed" rev-parse main)
   # MAIN_MOVED_JSON: main moves on after the dispatch, with this update.json (another run's release)
@@ -156,7 +153,6 @@ PY
     . .forgejo/module-ci.conf
     build
   ) || { bad "$1: build outputs"; return 1; }
-  SRC=$BASE
   # TAMPER=function: changes what the build left in .ci-out (runs in $S/src) before the release
   if [ -n "${TAMPER:-}" ]; then (cd "$S/src" && "$TAMPER") || { bad "$1: tamper"; return 1; }; fi
   # REJECT_PUSH=1: origin refuses every push from now on
@@ -245,7 +241,7 @@ GET /$REPOSITORY/releases/download/$TAG/$ZIP_NAME anon
 GET /$REPOSITORY/raw/branch/main/.forgejo/update.json anon
 EOF
 check "release: forge calls in order (draft, upload, download-verify, publish, tag, anon download, update.json)" same_file "$S/want" "$S/calls"
-check "release: update.json committed on the dispatched commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$SRC" ]
+check "release: update.json committed on the dispatched commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$BASE" ]
 check "release: update.json commit message" [ "$("$REAL_GIT" --git-dir "$S/origin.git" log -1 --format=%s main 2>/dev/null)" = "update.json: $TAG (versionCode $VC)" ]
 check "release: update.json versionCode" [ "$(origin_show .forgejo/update.json | json_get versionCode)" = "$VC" ]
 check "release: update.json zipUrl" [ "$(origin_show .forgejo/update.json | json_get zipUrl)" = "$SERVER_URL/$REPOSITORY/releases/download/$TAG/$ZIP_NAME" ]
@@ -410,7 +406,7 @@ check "build step: signing secret reaches the build user" grep -qxF "SIGN_KEY_PA
 check "build step: signing secret in no env or setpriv argv" bash -c '[ -s "$1" ] && [ -s "$2" ] && ! grep -qF -e "$3" "$1" "$2"' _ "$S/env-argv" "$S/setpriv-argv" "$SECRET"
 check "build step: build() keeps the caller's git low-speed time, gets the default limit" bash -c 'grep -qx "declare -x GIT_HTTP_LOW_SPEED_TIME=\"7\"" "$1" && grep -qx "declare -x GIT_HTTP_LOW_SPEED_LIMIT=\"1024\"" "$1"' _ "$S/src/.ci-out/build-user-env"
 
-# Build step: $OUT belongs to the build user (merged upstream code). Root must follow no
+# Build step: $OUT belongs to the build user (upstream code). Root must follow no
 # link it left there. build() plays the untrusted build; V is a folder outside the build.
 # Optional: $3 = more conf lines, BUILD_PREP = function run in the work tree after its first commit.
 build_case() {
@@ -466,7 +462,7 @@ prep_merged() {
 }
 BUILD_PREP=prep_ahead build_case ahead 'printf x > "$OUT/module.zip"' "UPSTREAM_URL=file://$S/b-ahead/up.git
 UPSTREAM_BRANCH=main"
-check "build step, upstream has new commits: refused, says to merge and review them in main first" sh -c '[ "$1" != 0 ] && grep -Eq "^ERROR: upstream main [0-9a-f]{12} has new commits: merge and review them in main first$" "$2"' sh "$RC" "$D/log"
+check "build step, upstream has new commits: refused, says to merge and review them in main first" sh -c '[ "$1" != 0 ] && grep -Eq "^ERROR: upstream has new commits: merge and review them in main first \(main [0-9a-f]{12}\)$" "$2"' sh "$RC" "$D/log"
 check "build step, upstream has new commits: stops before the build" not grep -q . "$S/setpriv-kills"
 check "build step, upstream has new commits: nothing merged, main stays at the dispatched commit" [ "$("$REAL_GIT" -C "$D/work" rev-parse main)" = "$(cat "$D/base.sha")" ]
 BUILD_PREP=prep_merged build_case merged 'printf x > "$OUT/module.zip"' "UPSTREAM_URL=file://$S/b-merged/up.git
@@ -526,7 +522,7 @@ check "last release with a non-number versionCode: nothing published" not_publis
 MOVED_VC=$((BUILT_VC + 5))
 MAIN_MOVED_JSON="{\"version\": \"v0-ci1\", \"versionCode\": $MOVED_VC}" scenario moved-nomerge "" "" ""
 check "same commit released again, main moved: exits 0" [ "$RC" = 0 ]
-check "same commit released again, main moved: nothing merged or pushed but update.json" bash -c '[ "$1" = "$2" ] && [ "$(grep -cx push "$3")" = 1 ]' _ "$SRC" "$BASE" "$S/log/git-env-auth"
+check "same commit released again, main moved: nothing pushed but update.json" bash -c '[ "$(grep -cx push "$1")" = 1 ]' _ "$S/log/git-env-auth"
 check "same commit released again, main moved: published at the dispatched commit" grep -qx "PATCH $A/releases/1 auth" "$S/calls"
 check "same commit released again, main moved: update.json committed on the moved main" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$MOVED" ]
 check "same commit released again, main moved: zip versionCode above main's update.json ($((MOVED_VC + 1)))" bash -c '[ "$(sed -n "s/^versionCode=//p" <<<"$1")" = "$2" ]' _ "$(zip_prop "$S/asset.zip")" "$((MOVED_VC + 1))"
@@ -603,7 +599,7 @@ check "downloaded asset differs: header file removed" tmp_empty
 
 # after publish: the release stays (it is public), no update.json is committed
 scenario tag-elsewhere "" "" tag-elsewhere
-check "published tag at another commit: says why" died "published tag $TAG points at $(printf '0%.0s' $(seq 40)), expected $SRC"
+check "published tag at another commit: says why" died "published tag $TAG points at $(printf '0%.0s' $(seq 40)), expected $BASE"
 check "published tag at another commit: release kept" kept_published
 check "published tag at another commit: no update.json commit" not update_committed
 check "published tag at another commit: header file removed" tmp_empty

@@ -78,7 +78,7 @@ if [ "$MODE" = build ]; then
         git fetch -q "$UPSTREAM_URL" "$UPSTREAM_BRANCH"
         UP_SHA="$(git rev-parse FETCH_HEAD)"
         git merge-base --is-ancestor "$UP_SHA" HEAD \
-            || die "upstream $UPSTREAM_BRANCH ${UP_SHA:0:12} has new commits: merge and review them in main first"
+            || die "upstream has new commits: merge and review them in main first ($UPSTREAM_BRANCH ${UP_SHA:0:12})"
         UP_NAME="${UPSTREAM_URL#https://github.com/}"; UP_NAME="${UP_NAME%.git}"
         DESC="$UP_NAME@$UPSTREAM_BRANCH ${UP_SHA:0:12}"
     fi
