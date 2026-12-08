@@ -105,6 +105,13 @@ cat > "$W/bin/chmod" <<EOF
 [ -f "\$STUB_R/chmod.fail" ] && exit 1
 exec "$REAL_CHMOD" "\$@"
 EOF
+# touch fails while a test keeps $STUB_R/touch.fail (a module that cannot be switched off)
+REAL_TOUCH=$(command -v touch)
+cat > "$W/bin/touch" <<EOF
+#!/bin/sh
+[ -f "\$STUB_R/touch.fail" ] && exit 1
+exec "$REAL_TOUCH" "\$@"
+EOF
 printf '#!/bin/sh\nexit 0\n' > "$W/bin/sleep"
 cat > "$W/bin/sync" <<'EOF'
 #!/bin/sh
@@ -1489,13 +1496,19 @@ check "recovery rescue: a modules image that cannot be mounted is reported, its 
 run bp.sh status
 check "recovery rescue: the items wait for Restore" hasx "$R/out" "rescue_items=4"
 
-# a script that cannot be switched off is not logged as disabled
+# a script or module that cannot be switched off is not logged or shown as disabled and not counted,
+# like a rescue at boot; its line stays on the list (written first, Restore skips what is on)
 setup fork-ub-recovery-chmod-fails
 add_script example.sh
-touch "$R/chmod.fail"
+add_mod example_mod
+touch "$R/chmod.fail" "$R/touch.fail"
 run_ub
-rm -f "$R/chmod.fail"
+rm -f "$R/chmod.fail" "$R/touch.fail"
 check "recovery rescue, script cannot be switched off: not logged as disabled" sh -c '[ -x "$1" ] && ! grep -q "disabled script" "$2" && grep -q " \[recovery\] RESCUE done - " "$2"' sh "$ADB/service.d/example.sh" "$DATA/bp.log"
+check "recovery rescue, module cannot be switched off: still on, not logged as disabled" sh -c '[ ! -e "$1/disable" ] && ! grep -q "disabled module" "$2"' sh "$ADB/modules/example_mod" "$DATA/bp.log"
+check "recovery rescue, items cannot be switched off: says so, not shown as disabled" sh -c 'grep -qx "ui_print ! Could not disable script example.sh" "$1" && grep -qx "ui_print ! Could not disable example_mod" "$1" && ! grep -q "Disabled" "$1"' sh "$R/out"
+check "recovery rescue, items cannot be switched off: not counted" sh -c 'grep -qx count=0 "$1" && grep -q " \[recovery\] RESCUE done - 0 item(s) disabled$" "$2"' sh "$DATA/state/last-rescue" "$DATA/bp.log"
+check "recovery rescue, items cannot be switched off: still listed" sh -c '[ "$(sort "$1")" = "$(printf "%s\n" module:example_mod "script:$2/service.d/example.sh" | sort)" ]' sh "$DATA/state/rescue.list" "$ADB"
 
 setup fork-ub-recovery-no-data
 rm -rf "$R/data"

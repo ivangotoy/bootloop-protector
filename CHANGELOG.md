@@ -70,6 +70,8 @@
   rotation; before, it was cat bp.log, which missed it
 - A rescue by flashing the zip in recovery writes what it switched off and how many items to the log, like a rescue
   at boot; before, the log held one line without the items
+- A rescue by flashing the zip in recovery counts only what it switched off, and shows an item it could not switch off
+  as such ("! Could not disable"); before, such an item was shown as disabled and counted
 
 ## v1.5
 

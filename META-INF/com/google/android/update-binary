@@ -58,12 +58,16 @@ disable_in() {
       continue
     fi
     [ -f "$m/disable" ] && continue
+    # listed first, like a rescue at boot; counted only when it was switched off
     echo "module:$id" >> "$LIST"
     if touch "$m/disable"; then
       chmod 644 "$m/disable"
       rescue_log "  disabled module $id"
+      ui_print "- Disabled $id"
+      count=$((count + 1))
+    else
+      ui_print "! Could not disable $id"
     fi
-    ui_print "- Disabled $id"
   done
 }
 
@@ -78,7 +82,7 @@ recovery_rescue() {
   fi
   mkdir -p "$DATA/state"
   rescue_log "RESCUE from recovery flash"
-  before=$(cat "$LIST" 2>/dev/null | wc -l)
+  count=0
   META=$(readlink "$ADB/metamodule" 2>/dev/null)
   META=${META%/}
   META=${META##*/}
@@ -92,8 +96,13 @@ recovery_rescue() {
         continue
       fi
       echo "script:$s" >> "$LIST"
-      chmod 644 "$s" && rescue_log "  disabled script $s"
-      ui_print "- Disabled script ${s##*/}"
+      if chmod 644 "$s"; then
+        rescue_log "  disabled script $s"
+        ui_print "- Disabled script ${s##*/}"
+        count=$((count + 1))
+      else
+        ui_print "! Could not disable script ${s##*/}"
+      fi
     done
   done
 
@@ -114,7 +123,6 @@ recovery_rescue() {
     rmdir "$mnt" 2>/dev/null
   done
 
-  count=$(( $(cat "$LIST" 2>/dev/null | wc -l) - before ))
   printf 'time=%s\nlevel=2\nreason=recovery flash\ncount=%s\n' "$(date +%s)" "$count" > "$DATA/state/last-rescue"
   # This was a full (level 2) rescue: start counting fresh, so the next boot
   # does not run another rescue at once, and a failure after it gives up
