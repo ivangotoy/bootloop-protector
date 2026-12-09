@@ -88,6 +88,7 @@
   above it; before, it skipped that step (7 went to 10)
 - WebUI: the Gave up box also names the other way to give up, level 2 with nothing left to switch off; before, it
   always said both rescue levels were used
+- README: Gave up also clears with one item, Keep disabled and Enable all; before, it named only a good boot and Restore
 
 ## v1.5
 
