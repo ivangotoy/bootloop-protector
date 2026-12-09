@@ -1,10 +1,13 @@
 // WebUI script of webroot/index.html under node, with a fake page and a fake bp.sh.
 //   node tests/webui.js webroot/index.html      (tests/run.sh calls it; prints ok/FAIL lines)
 // Covers what the user sees when a bp.sh call fails: the root bridge throws or the
-// command does not answer in time (the promise rejects).
+// command does not answer in time (the promise rejects). The root bridge itself (ksu.exec, sh(),
+// detectExecMode) runs against a fake ksu.exec that runs each command in a real sh, on a clock the
+// test moves (bridgePage).
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
+const { execFileSync } = require('child_process');
 
 const html = fs.readFileSync(process.argv[2], 'utf8');
 const code = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
@@ -18,6 +21,7 @@ function el(id) {
       contains: (c) => cls.has(c), toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)),
     },
     querySelector: () => null,
+    setAttribute() {}, select() {}, setSelectionRange() {}, appendChild() {}, removeChild() {},
   };
 }
 
@@ -286,6 +290,144 @@ async function run(name, answers, body) {
     check('webui script ' + st + ': badge ' + label, c.includes('<span class="badge ' + cls + '">' + label + '</span>'));
   }
   check('webui module list: rescued first, then new and updated', cards.length === 9 && /Example rescued/.test(cards[0]) && /Example new/.test(cards[1]) && /Example changed/.test(cards[2]));
+
+  // the success answers of the Never disable switch, save log and copy log
+  for (const [on, shown] of [[true, 'example_mod will never be disabled'], [false, 'example_mod can be disabled by a rescue']]) {
+    p = await run('toggle-ok', { 'allow-module': 'ok\n', modules: 'example_mod\tExample\tv1\tnew\t0\n', scripts: '' }, async (p) => {
+      const sent = [], orig = p.ctx.bp;
+      p.ctx.bp = (a, ms) => { sent.push(String(a)); return orig(a, ms); };
+      const c = el('card'), box = el('box');
+      box.checked = on; box.dataset = { kind: 'module', key: 'example_mod' }; box.closest = () => c;
+      p.box = box; p.sent = sent;
+      await p.ctx.toggleAllow(box);
+    });
+    check('webui Never disable ' + (on ? 'on' : 'off') + ', ok: switch kept, ok toast, module list read again',
+      p.box.checked === on && p.toasts.length === 1 && p.toasts[0][0] === 'ok' && p.toasts[0][1] === shown &&
+      p.sent[0] === "allow-module 'example_mod' " + (on ? 1 : 0) && p.sent.includes('modules'));
+  }
+  for (const [what, ans, type] of [['saved', 'Saved to Download/bootloop-protector-20260101-100000.log', 'ok'], ['refused', 'Download folder not found', 'err']]) {
+    p = await run('save-log-' + what, { 'save-log': ans + '\n' }, async (p) => { await p.ctx.saveLog(el('btn')); });
+    check('webui save log, ' + what + ': ' + type + ' toast with the answer', p.toasts.length === 1 && p.toasts[0][0] === type && p.toasts[0][1] === ans);
+  }
+  for (const [what, log, copied, type, shown] of [['copied', 'a\nb\nc\n', true, 'ok', 'Log copied (3 lines)'],
+    ['copy refused', 'a\nb\nc\n', false, 'err', 'Copy failed - use save instead'], ['empty log', '\n', true, 'err', 'The log is empty']]) {
+    p = await run('copy-log-' + what, { log }, async (p) => {
+      p.ctx.document.execCommand = () => copied;
+      await p.ctx.loadLog();
+      await p.ctx.copyLog();
+    });
+    check('webui copy log, ' + what + ': ' + type + ' toast', p.toasts.length === 1 && p.toasts[0][0] === type && p.toasts[0][1] === shown);
+  }
+
+  // ── the root bridge: the page's own ksu.exec handling, sh() and detectExecMode, not stubbed ──
+  // bridgePage(KSU): a fresh page whose global ksu is KSU, with a clock the test moves (advance)
+  function bridgePage(ksu) {
+    const q = []; let now = 0, seq = 0;
+    const els = {};
+    const ctx = {
+      console, Promise, Date, String, Math, JSON, Error, Uint8Array, TextDecoder, atob,
+      window: {}, sessionStorage: { getItem: () => null, setItem() {} }, navigator: {}, history: {}, location: {},
+      setTimeout: (f, ms) => { q.push({ id: ++seq, f, at: now + (ms || 0) }); return seq; },
+      clearTimeout: (id) => { const i = q.findIndex((t) => t.id === id); if (i >= 0) q.splice(i, 1); },
+      setInterval: () => 0,
+      document: {
+        hidden: false, body: el('body'),
+        getElementById: (id) => (els[id] = els[id] || el(id)),
+        querySelectorAll: () => [], addEventListener() {}, createElement: () => el('x'),
+      },
+    };
+    if (ksu) ctx.ksu = ksu;
+    vm.createContext(ctx);
+    vm.runInContext(code, ctx);
+    const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+    async function advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        await flush();
+        q.sort((a, b) => a.at - b.at || a.id - b.id);
+        if (!q.length || q[0].at > end) break;
+        const t = q.shift(); now = t.at; t.f();
+      }
+      now = end; await flush();
+    }
+    // settle(PROMISE): its outcome once it settles ({ v } or { e }), read after advance
+    const settle = (pr) => { const o = {}; pr.then((v) => { o.v = v; o.done = true; }, (e) => { o.e = e; o.done = true; }); return o; };
+    const callbacks = () => Object.keys(ctx.window).filter((k) => /^__bp_cb_/.test(k));
+    return { ctx, els, advance, settle, callbacks };
+  }
+  // the root manager runs the command in a shell and calls the named callback a moment later
+  const realSh = (cmd) => execFileSync('sh', ['-c', cmd], { encoding: 'utf8' });
+  function callbackKsu(opts) {
+    const o = opts || {}, calls = [];
+    return { calls, exec(cmd, options, cb) {
+      calls.push(cmd);
+      if (cb === undefined) { if (o.legacy) return realSh(cmd); throw new Error('example: no legacy form'); }
+      if (o.noCallback) throw new Error('example: no callback form');
+      if (o.lose && o.lose(calls.length, cmd)) return;
+      const out = o.answer ? o.answer(cmd) : realSh(cmd);
+      setImmediate(() => b.ctx.window[cb](0, out, ''));
+    } };
+  }
+  let b;
+  const TEXT = "printf 'Модуль ✓\\nexample line 2\\n'; echo 'example error' >&2";
+  b = bridgePage(callbackKsu());
+  b.ctx.EXEC_MODE = 'callback';
+  let r = b.settle(b.ctx.sh(TEXT, 5000));
+  await b.advance(0);
+  check('webui bridge: sh() returns a multi-line UTF-8 answer whole, stderr folded in after stdout', r.v === 'Модуль ✓\nexample line 2\nexample error\n');
+  check('webui bridge: the answer\'s callback is removed once it answered', b.callbacks().length === 0);
+  r = b.settle(b.ctx.sh('true', 5000));
+  await b.advance(0);
+  check('webui bridge: sh() with an empty answer gives an empty text', r.v === '');
+  b = bridgePage(callbackKsu({ answer: () => '%%% not base64 %%%' }));
+  b.ctx.EXEC_MODE = 'callback';
+  r = b.settle(b.ctx.sh('true', 5000));
+  await b.advance(0);
+  check('webui bridge: sh() with an answer that is not base64 gives an empty text', r.v === '');
+
+  b = bridgePage(callbackKsu({ lose: () => true }));
+  b.ctx.EXEC_MODE = 'callback';
+  r = b.settle(b.ctx.sh('true', 5000));
+  await b.advance(4999);
+  const early = !r.done;
+  await b.advance(1);
+  check('webui bridge: a lost answer rejects with exec timeout at the given time, callback removed',
+    early && r.e && r.e.message === 'exec timeout' && b.callbacks().length === 0);
+  b = bridgePage(callbackKsu({ noCallback: true }));
+  r = b.settle(b.ctx.callbackExec('true', 5000));
+  await b.advance(0);
+  check('webui bridge: ksu.exec throwing rejects with its error, callback removed', r.e && /no callback form/.test(r.e.message) && b.callbacks().length === 0);
+
+  b = bridgePage(callbackKsu());
+  r = b.settle(b.ctx.detectExecMode());
+  await b.advance(0);
+  check('webui bridge: the callback form is used when it answers', r.v === 'callback');
+  b = bridgePage(callbackKsu({ lose: (n) => n === 1 }));
+  r = b.settle(b.ctx.detectExecMode());
+  await b.advance(399);
+  const waiting = !r.done;
+  await b.advance(1);
+  check('webui bridge: a first check that is never answered is asked again 400 ms later, and that answer wins', waiting && r.v === 'callback');
+  b = bridgePage(callbackKsu({ noCallback: true, legacy: true }));
+  r = b.settle(b.ctx.detectExecMode());
+  await b.advance(0);
+  check('webui bridge: without the callback form the one-argument form is used', r.v === 'legacy');
+  b.ctx.EXEC_MODE = 'legacy';
+  r = b.settle(b.ctx.sh(TEXT));
+  await b.advance(0);
+  check('webui bridge: sh() decodes the answer of the one-argument form too', r.v === 'Модуль ✓\nexample line 2\nexample error\n');
+
+  b = bridgePage(callbackKsu({ lose: () => true }));
+  r = b.settle(b.ctx.init());
+  await b.advance(21999);
+  const pending = !r.done;
+  await b.advance(1);
+  check('webui start, no answer from the root shell at all: after 22 s the page says the root shell is unavailable',
+    pending && r.done && /Root shell unavailable: root shell unavailable/.test(b.ctx.document.body.innerHTML));
+  b = bridgePage(null);
+  r = b.settle(b.ctx.init());
+  await b.advance(0);
+  check('webui start without a root bridge: the page says so', r.done && /No root bridge found\./.test(b.ctx.document.body.innerHTML));
 
   process.exit(failed ? 1 : 0);
 })();
