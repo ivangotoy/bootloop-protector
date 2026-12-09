@@ -111,6 +111,21 @@ async function run(name, answers, body) {
     check('webui stepper, save ' + what + ': no unhandled rejection', p.unhandled.length === 0);
   }
 
+  // a value between two steps (set by hand or bp.sh set-conf, MAX_ATTEMPTS=7 between 6 and 8): + saves the
+  // next step above it, - the next step below it
+  for (const [dir, want] of [[1, '8'], [-1, '6']]) {
+    p = await run('step-between-' + want, { conf: CONF_ANSWER.replace('MAX_ATTEMPTS=3', 'MAX_ATTEMPTS=7'), 'set-conf': 'ok', status: STATUS }, async (p) => {
+      const sent = [], orig = p.ctx.bp;
+      p.ctx.bp = (a, ms) => { sent.push(String(a)); return orig(a, ms); };
+      p.sent = sent;
+      await p.ctx.loadSettings();
+      p.ctx.step('MAX_ATTEMPTS', dir);
+      await settle();
+    });
+    check('webui stepper, value 7 between the steps 6 and 8: ' + (dir > 0 ? '+' : '-') + ' saves ' + want,
+      p.sent.includes('set-conf MAX_ATTEMPTS ' + want) && vm.runInContext('CONF.MAX_ATTEMPTS', p.ctx) === want);
+  }
+
   // a settings answer without the settings (a shell error, no answer): shown as an error, nothing drawn
   // from it, and a step after it starts from the settings read before
   for (const [what, ans] of [['shell error', "sh: can't open '/data/adb/modules/bootloop-protector/bp.sh'"], ['empty answer', '']]) {

@@ -699,10 +699,10 @@ async function saveSetting(key, value) {
 }
 var stepTimers = {};
 function step(key, dir) {
-  var s = SETTINGS.filter(function (x) { return x.key === key; })[0], cur = num(CONF[key]), i = s.steps.indexOf(cur);
-  if (i < 0) { i = 0; while (i < s.steps.length - 1 && s.steps[i] < cur) i++; }
-  i = Math.max(0, Math.min(s.steps.length - 1, i + dir));
-  var nv = s.steps[i]; if (nv === cur) return;
+  var s = SETTINGS.filter(function (x) { return x.key === key; })[0], cur = num(CONF[key]);
+  // the next step above or below the value, also when the value lies between two steps (set by hand)
+  var next = s.steps.filter(function (x) { return dir > 0 ? x > cur : x < cur; });
+  var nv = dir > 0 ? next[0] : next[next.length - 1]; if (nv == null) return;
   CONF[key] = String(nv); $('val-' + key).textContent = s.fmt(nv);
   clearTimeout(stepTimers[key]);
   // a save that failed shows the saved settings again
