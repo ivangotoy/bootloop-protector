@@ -82,6 +82,8 @@
   reboot window and SystemUI limits
 - README: an "After a rescue" section (Restore all and the Action button, one item, Keep disabled, trust and Gave up
   while a rescue waits); before, only the help page said what to do after a rescue
+- The installer's "trusted after N minutes" reads the setting like the module does; before, it showed a value with
+  leading zeros as written (010) and a value of 10 or more digits instead of the default 10, with two shell errors
 
 ## v1.5
 

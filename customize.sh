@@ -65,6 +65,10 @@ ui_print "- All data lives in $DATA"
 ui_print "- After the next boot the module learns your setup."
 tm=$(grep -m1 '^TRUST_MINUTES=' "$DATA/config" | cut -d= -f2 | tr -d '\r\t ')
 case "$tm" in ''|*[!0-9]*) tm=10 ;; esac
+# read like the module reads it (conf_num in common.sh): leading zeros dropped, and 4 or more
+# digits are out of the range 1-120 (and too big for test)
+tm=${tm#"${tm%%[!0]*}"}
+case "$tm" in ''|????*) tm=10 ;; esac
 { [ "$tm" -lt 1 ] || [ "$tm" -gt 120 ]; } && tm=10
 ui_print "  It becomes trusted after $tm minutes without problems."
 ui_print " "

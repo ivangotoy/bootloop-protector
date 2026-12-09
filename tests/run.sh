@@ -1448,6 +1448,17 @@ for v in x 0 121; do
   run_install
   check "install, TRUST_MINUTES=$v: the default 10 minutes" hasx "$R/out" "  It becomes trusted after 10 minutes without problems."
 done
+# the message reads the setting like the module (bp.sh conf): leading zeros dropped, 20 digits are
+# out of range (the default 10, no shell error)
+for c in 010:10 0000000000005:5 000:10 99999999999999999999:10; do
+  v=${c%:*}
+  setup "fork-install-trust-$v"
+  conf TRUST_MINUTES "$v"
+  run_install
+  cp "$R/out" "$R/install.out"
+  run bp.sh conf
+  check "install, TRUST_MINUTES=$v: says ${c#*:} minutes like bp.sh conf, no shell error" sh -c '[ "$(sed -n "/^- All data lives/,\$p" "$1")" = "$(printf "%s\n" "- All data lives in $4" "- After the next boot the module learns your setup." "  It becomes trusted after $3 minutes without problems." " ")" ] && grep -qx "TRUST_MINUTES=$3" "$2"' sh "$R/install.out" "$R/out" "${c#*:}" "$DATA"
+done
 
 # the old module (Yet Another Bootloop Protector): installed, it stops the install; removed, its
 # allow-list entries are taken over and everything it left behind is removed
