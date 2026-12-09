@@ -221,6 +221,15 @@ run post-fs-data.sh
 check "post-fs-data: sync without FILE support is not called" not has "$R/calls" "sync"
 check "post-fs-data: boot still counted without a one-file sync" [ "$(state attempts)" = 1 ]
 
+# the boot at the limit (attempt 3 of MAX_ATTEMPTS 3) is still allowed: only the boot after it rescues
+setup pfd-at-limit
+add_mod example_mod
+echo 2 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "post-fs-data: boot at the limit counted, card shows attempt 3 of 3" sh -c '[ "$(cat "$1")" = 3 ] && grep -qx "description=⏳ Booting... (attempt 3 of 3 allowed)" "$2"' sh "$DATA/state/attempts" "$MOD/module.prop"
+check "post-fs-data: boot at the limit starts no rescue" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && [ ! -e "$1/bootloop-protector/state/rescue.list" ] && ! grep -q RESCUE "$1/bootloop-protector/bp.log"' sh "$ADB"
+check "post-fs-data: boot at the limit: no reboot" not rebooted
+
 for c in empty zeros nul 08 junk; do
   setup "pfd-state-$c"
   conf MAX_ATTEMPTS 10
@@ -918,6 +927,19 @@ run action.sh
 check "action without a rescue: nothing to restore" hasx "$R/out" "Nothing to restore - no rescue happened."
 check "action without a rescue: module disabled by hand stays disabled" disabled example_off
 
+# Action without a rescue: the status lines and the last 8 log lines
+setup fork-action-status
+for i in 1 2 3 4 5 6 7 8 9 10; do echo "example log line $i"; done > "$DATA/bp.log"
+run action.sh
+check "action without a rescue, learning: armed, learning with the trust time, monitor off" sh -c 'grep -qx "Status : armed" "$1" && grep -qx "Setup  : learning (trusted after 10 min without problems)" "$1" && grep -qx "SystemUI monitor : off" "$1"' sh "$R/out"
+check "action without a rescue: the last 8 log lines, indented" sh -c '[ "$(sed -n "/^Last log lines:$/,\$p" "$1" | tail -n +2)" = "$(sed -n "3,10s/^/  /p" "$2")" ]' sh "$R/out" "$DATA/bp.log"
+touch "$DATA/state/gaveup" "$DATA/state/baseline"
+conf SYSTEMUI_MONITOR 1
+conf TRUST_MINUTES 30
+run action.sh
+check "action without a rescue, gave up: says so, trusted, monitor on" sh -c 'grep -qx "Status : gave up - the problem is not caused by modules" "$1" && grep -qx "Setup  : trusted" "$1" && grep -qx "SystemUI monitor : on" "$1" && grep -qx "Nothing to restore - no rescue happened." "$1"' sh "$R/out"
+check "action without a rescue, gave up: nothing changed, still gave up" [ -f "$DATA/state/gaveup" ]
+
 setup fork-cli-dismiss
 add_mod example_mod
 touch "$ADB/modules/example_mod/disable"
@@ -974,6 +996,11 @@ setup fork-save-log-storage
 mkdir -p "$R/storage/emulated/0/Download"
 run bp.sh save-log
 check "save-log without /sdcard: saved to /storage/emulated/0/Download" sh -c 'ls "$1" | grep -q "^bootloop-protector-.*\.log$"' sh "$R/storage/emulated/0/Download"
+# nothing could be written to the Download folder (a full storage): the empty file is removed, exit 1
+setup fork-save-log-write-fails
+mkdir -p "$R/sdcard/Download"
+run_nofsz bp.sh save-log
+check "save-log, nothing written: says so, exit 1, no empty file left" sh -c 'grep -qx "Could not write to $2" "$1" && grep -qx "exit 1" "$1" && ! grep -q "^Saved" "$1" && [ -z "$(ls -A "$2")" ]' sh "$R/out" "$R/sdcard/Download"
 
 # the module card shows what waits for Restore (rescue.list, like bp.sh status rescue_items and the
 # WebUI), by name when it is one item; a level 2 rescue after a level 1 one adds to what waits
@@ -1450,8 +1477,24 @@ check "install, old module leftovers: counted" hasx "$R/out" "- Removed 5 leftov
 
 # run_ub [VAR=VALUE...] - the real update-binary as recovery starts it (OUTFD 1, so ui_print lines
 # land in out), on the fake /data; mount is a stub that only records the call and fails
-printf '#!/bin/sh\necho "mount $*" >> "$STUB_R/calls"\nexit 1\n' > "$W/bin/mount"
-chmod 755 "$W/bin/mount"
+# while a test keeps $STUB_R/mount.src, a mount with a mount point succeeds and fills the mount point with
+# that folder's modules; umount moves them back there (so a row sees what the rescue did) and empties it
+cat > "$W/bin/mount" <<'EOF'
+#!/bin/sh
+echo "mount $*" >> "$STUB_R/calls"
+if [ -d "$STUB_R/mount.src" ] && [ $# -gt 1 ]; then
+  for _m; do :; done
+  cp -R "$STUB_R/mount.src/." "$_m/" && exit 0
+fi
+exit 1
+EOF
+cat > "$W/bin/umount" <<'EOF'
+#!/bin/sh
+echo "umount $*" >> "$STUB_R/calls"
+[ -d "$STUB_R/mount.src" ] || exit 1
+rm -rf "$STUB_R/mount.src" && mkdir "$STUB_R/mount.src" && cp -R "$1/." "$STUB_R/mount.src/" && rm -rf "$1"/* "$1"/.[!.]*
+EOF
+chmod 755 "$W/bin/mount" "$W/bin/umount"
 run_ub() {
   (cd "$R" && env PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" "$@" timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
 }
@@ -1509,6 +1552,17 @@ check "recovery rescue, module cannot be switched off: still on, not logged as d
 check "recovery rescue, items cannot be switched off: says so, not shown as disabled" sh -c 'grep -qx "ui_print ! Could not disable script example.sh" "$1" && grep -qx "ui_print ! Could not disable example_mod" "$1" && ! grep -q "Disabled" "$1"' sh "$R/out"
 check "recovery rescue, items cannot be switched off: not counted" sh -c 'grep -qx count=0 "$1" && grep -q " \[recovery\] RESCUE done - 0 item(s) disabled$" "$2"' sh "$DATA/state/last-rescue" "$DATA/bp.log"
 check "recovery rescue, items cannot be switched off: still listed" sh -c '[ "$(sort "$1")" = "$(printf "%s\n" module:example_mod "script:$2/service.d/example.sh" | sort)" ]' sh "$DATA/state/rescue.list" "$ADB"
+
+# older KernelSU / APatch keep modules in an image: one that mounts has its modules switched off and
+# listed like the others, then it is unmounted and the mount point removed
+setup fork-ub-recovery-img
+mkdir -p "$ADB/ap" "$R/mount.src/example_img" "$R/mount.src/example_img_keep"
+: > "$ADB/ap/modules.img"
+echo example_img_keep >> "$DATA/allowed-modules.txt"
+run_ub
+check "recovery rescue, modules image mounts: found, its module disabled, allowed one kept" sh -c 'grep -qx "ui_print - Found $2/ap/modules.img" "$1" && grep -qx "ui_print - Disabled example_img" "$1" && grep -qx "ui_print - Keeping example_img_keep (allowed)" "$1" && [ -e "$3/example_img/disable" ] && [ ! -e "$3/example_img_keep/disable" ]' sh "$R/out" "$ADB" "$R/mount.src"
+check "recovery rescue, modules image mounts: listed and counted" sh -c '[ "$(cat "$1")" = module:example_img ] && grep -qx count=1 "$2"' sh "$DATA/state/rescue.list" "$DATA/state/last-rescue"
+check "recovery rescue, modules image mounts: unmounted, mount point removed" sh -c 'grep -qx "umount $2/data/local/tmp/bp-modules" "$1" && [ ! -e "$2/data/local/tmp/bp-modules" ]' sh "$R/calls" "$R"
 
 setup fork-ub-recovery-no-data
 rm -rf "$R/data"
