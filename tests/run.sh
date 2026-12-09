@@ -1449,8 +1449,8 @@ for v in x 0 121; do
   check "install, TRUST_MINUTES=$v: the default 10 minutes" hasx "$R/out" "  It becomes trusted after 10 minutes without problems."
 done
 # the message reads the setting like the module (bp.sh conf): leading zeros dropped, 20 digits are
-# out of range (the default 10, no shell error)
-for c in 010:10 0000000000005:5 000:10 99999999999999999999:10; do
+# out of range (the default 10, no shell error), a value with a second = is no number (the default 10)
+for c in 010:10 0000000000005:5 000:10 99999999999999999999:10 5=3:10; do
   v=${c%:*}
   setup "fork-install-trust-$v"
   conf TRUST_MINUTES "$v"
