@@ -80,6 +80,8 @@
   restore
 - README: names the limits that can be changed in the WebUI; before, it said all of them can, also the fixed soft
   reboot window and SystemUI limits
+- README: an "After a rescue" section (Restore all and the Action button, one item, Keep disabled, trust and Gave up
+  while a rescue waits); before, only the help page said what to do after a rescue
 
 ## v1.5
 

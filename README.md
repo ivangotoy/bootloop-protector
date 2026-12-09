@@ -70,6 +70,24 @@ The protector never switches itself off and remembers exactly what each rescue d
   general scripts (except Never disable and the metamodule) and records them, so Restore works
   after the boot.
 
+## After a rescue
+
+The Status tab of the WebUI shows a red **Rescue happened** section with the time, the reason
+and everything that was switched off, and the module card says `⚠️ Rescued ...` with how many
+items wait for Restore (or the name, when it is one). Then:
+
+- **Restore all** switches everything back on. Use it after you removed or fixed the bad
+  module, or to test again. The **Action** button on the module card does the same.
+- **One item**: tap an item in the list twice (or `bp.sh restore-item`) to switch only it
+  back on, and reboot. A boot loop it causes is caught again; the rescue stays open until
+  nothing waits.
+- **Keep disabled** closes the rescue; the items stay off until you switch them on in the
+  root manager.
+
+While a rescue waits, the setup is not trusted and **Trust setup now** is refused: restore first.
+Everything needs a reboot to apply. **Gave up** (both levels used, or nothing left to switch off)
+clears at the next good boot or with a Restore.
+
 ## WebUI
 
 <img width="300" alt="bootloop-protector WebUI" src="https://raw.githubusercontent.com/nikakvo/bootloop-protector/refs/heads/main/bootloop-protector.jpg" />
