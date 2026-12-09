@@ -86,8 +86,8 @@ items wait for Restore (or the name, when it is one). Then:
 
 While a rescue waits, the setup is not trusted and **Trust setup now** is refused: restore first.
 What Restore switches back on runs after the next reboot. **Gave up** (both levels used, or nothing
-left to switch off) clears at the next good boot, or with Restore all, one item, Keep disabled or
-Enable all.
+left to switch off) clears at the next good boot, or with Restore all, one item, Keep disabled,
+Enable all or a recovery flash.
 
 ## WebUI
 
