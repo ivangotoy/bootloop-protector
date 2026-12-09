@@ -86,6 +86,8 @@
   leading zeros as written (010) and a value of 10 or more digits instead of the default 10, with two shell errors
 - WebUI settings: + on a value between two steps (set by hand, for example 7 failed boots) goes to the next step
   above it; before, it skipped that step (7 went to 10)
+- WebUI: the Gave up box also names the other way to give up, level 2 with nothing left to switch off; before, it
+  always said both rescue levels were used
 
 ## v1.5
 

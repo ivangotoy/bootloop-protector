@@ -551,7 +551,7 @@ async function renderRescue(st) {
   box.style.display = 'block';
   if (gave && !items) {
     $('rescueTitle').textContent = 'Gave up';
-    $('rescueMeta').innerHTML = 'Both rescue levels were used and the problem stayed.<br>It is not caused by modules or scripts, so the protector stopped rebooting.';
+    $('rescueMeta').innerHTML = 'Both rescue levels were used, or there was nothing left to switch off, and the problem stayed.<br>It is not caused by modules or scripts, so the protector stopped rebooting.';
     $('rescueItems').innerHTML = ''; $('rescueBtns').style.display = 'none';
     return;
   }
