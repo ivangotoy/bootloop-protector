@@ -333,7 +333,17 @@ check "dispatch of a commit not on main: says why" grep -q "not in main" "$S/out
 # so the build step's fetch must fail on its own instead of hanging until the job timeout.
 
 S="$W/stall" OUTLOG="$W/stall/out"
-mkdir -p "$S/src" "$S/home"
+mkdir -p "$S/src" "$S/home" "$S/bin"
+# build mode ends in `setpriv ... kill -9 -1` as the build user, which as the test user would end this
+# session: like the build cases below, setpriv only records a kill, so nothing but the failing fetch
+# has to stop this run before it
+cat > "$S/bin/setpriv" <<EOF
+#!/bin/sh
+case " \$* " in *" kill "*) echo "kill-requested \$*" >> "$S/setpriv-kills"; exit 0 ;; esac
+while [ \$# -gt 0 ]; do case "\$1" in --*) shift ;; *) break ;; esac; done
+exec "\$@"
+EOF
+chmod 755 "$S/bin/setpriv"
 export HOME="$S/home" GIT_CONFIG_GLOBAL="$S/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 python3 -I -c 'import os, socket, sys
@@ -352,7 +362,7 @@ for _ in $(seq 100); do [ -f "$S/port" ] && break; sleep 0.1; done
   "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m "example base"
 ) || bad "stall: fixture repo"
 start=$SECONDS
-(cd "$S" && env -u GIT_HTTP_LOW_SPEED_LIMIT GIT_HTTP_LOW_SPEED_TIME=3 SERVER_URL=http://127.0.0.1:1 \
+(cd "$S" && env -u GIT_HTTP_LOW_SPEED_LIMIT GIT_HTTP_LOW_SPEED_TIME=3 PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
   REPOSITORY=example/bootloop-protector BASE_SHA="$("$REAL_GIT" -C "$S/src" rev-parse HEAD)" \
   timeout 30 bash "$REPO/.forgejo/module-ci.sh" build "$S/src") > "$S/out" 2>&1
 RC=$? took=$((SECONDS - start))
