@@ -41,7 +41,8 @@ It needs no internet, no other module and no build tools. It is pure shell plus 
 | **Soft reboot loop** | After the boot, zygote restarts 4 times within 5 minutes. A single soft reboot is normal and ignored. |
 | **SystemUI failure** | SystemUI restarts 3 times within 60 s, or stays down for 30 s. Can be switched off. |
 
-All limits can be changed in the WebUI.
+Failed boots, boot timeout and zygote restarts (also for the soft reboot loop) can be changed in the WebUI, and the
+SystemUI monitor can be switched off; the 5-minute soft reboot window and the SystemUI limits are fixed.
 
 ## Smart rescue
 
@@ -68,6 +69,25 @@ The protector never switches itself off and remembers exactly what each rescue d
   enough to run the protector. It installs nothing there - it switches off all modules and
   general scripts (except Never disable and the metamodule) and records them, so Restore works
   after the boot.
+
+## After a rescue
+
+The Status tab of the WebUI shows a red **Rescue happened** section with the time, the reason
+and everything that was switched off, and the module card says `⚠️ Rescued ...` with how many
+items wait for Restore (or the name, when it is one). Then:
+
+- **Restore all** switches everything back on. Use it after you removed or fixed the bad
+  module, or to test again. The **Action** button on the module card does the same.
+- **One item**: tap an item in the list twice (or `bp.sh restore-item`) to switch only it
+  back on, and reboot. A boot loop it causes is caught again; the rescue stays open until
+  nothing waits.
+- **Keep disabled** closes the rescue; the items stay off until you switch them on in the
+  root manager.
+
+While a rescue waits, the setup is not trusted and **Trust setup now** is refused: restore first.
+What Restore switches back on runs after the next reboot. **Gave up** (both levels used, or nothing
+left to switch off) clears at the next good boot, or with Restore all, one item, Keep disabled,
+Enable all or a recovery flash.
 
 ## WebUI
 
@@ -121,17 +141,42 @@ su -c 'sh /data/adb/modules/bootloop-protector/bp.sh modules'
 # bring back what the last rescue disabled
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh restore'
 
-# trust the current setup right away
+# bring back one item of it, as bp.sh rescue-list prints it (the rescue stays open while others wait)
+su -c 'sh /data/adb/modules/bootloop-protector/bp.sh restore-item module:example_mod'
+
+# trust what ran in this boot right away; what was switched on (or a script changed) since the boot stays new
+# (refused while a rescue waits for Restore: restore first)
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh trust-now'
 
-# read the log
-su -c 'cat /data/adb/bootloop-protector/bp.log'
+# read the log (older part first, also after a rotation)
+su -c 'sh /data/adb/modules/bootloop-protector/bp.sh log'
 
 # save the log with a short report to Download
 su -c 'sh /data/adb/modules/bootloop-protector/bp.sh save-log'
 ```
 
-Run `bp.sh` without arguments for the full list.
+All commands of `bp.sh` (without arguments it prints this list and exits 1):
+
+| Command | What it does | Prints |
+|---|---|---|
+| `status` | protection state | `key=value` lines: attempts, level, trust, watchers, rescue, log size |
+| `modules` | every module with its state | id, name, version, state, Never disable (0/1), tab-separated |
+| `scripts` | every general script with its state | folder, name, path, state, Never disable (0/1), tab-separated |
+| `conf` | the settings as they are used | `KEY=value` lines |
+| `set-conf KEY VALUE` | changes a setting, range checked | `ok`, or why not |
+| `allow-module ID 0\|1` | sets Never disable for a module | `ok`, or why not |
+| `allow-script NAME 0\|1` | sets Never disable for a general script | `ok`, or why not |
+| `rescue-list` | what waits for Restore | `module:ID` and `script:PATH` lines |
+| `restore` | switches on everything that waits, closes the rescue | how many items it re-enabled |
+| `restore-item module:ID\|script:PATH` | switches on one item that waits; the rescue stays open while others wait | what it re-enabled, or why not |
+| `dismiss` | closes the rescue, the items stay off | a confirmation |
+| `disable-all` | switches off every module and general script like a level 2 rescue | how many items it disabled |
+| `enable-all` | switches on every module and what a rescue switched off | how many modules it enabled |
+| `trust-now` | trusts what ran in this boot (refused while a rescue waits) | what stays new, or why not |
+| `restart-systemui` | restarts SystemUI, not counted as a crash | a confirmation |
+| `log` | the log, older part first | the log |
+| `save-log` | saves the log with a short report to Download | the name of the saved file |
+| `clear-log` | empties the log | a confirmation |
 
 ## Limits
 
