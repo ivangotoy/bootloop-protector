@@ -86,7 +86,7 @@
     .rescue-meta{font-family:var(--mono);font-size:10px;color:var(--text);margin-top:6px;line-height:1.7;}
     .rescue-meta b{color:var(--text-dim);font-weight:400;display:inline-block;width:52px;}
     .rescue-items{margin-top:8px;display:flex;flex-wrap:wrap;gap:5px;}
-    .rescue-items span{font-family:var(--mono);font-size:10px;padding:2px 7px;border-radius:4px;background:var(--red-dim);border:1px solid rgba(224,92,92,0.3);color:var(--text-hi);}
+    .rescue-items .ritem{cursor:pointer;font-family:var(--mono);font-size:10px;padding:2px 7px;border-radius:4px;background:var(--red-dim);border:1px solid rgba(224,92,92,0.3);color:var(--text-hi);}
     .rescue-btns{display:flex;gap:8px;margin-top:12px;}
 
     /* ── CARDS ── */
@@ -154,8 +154,8 @@
     .action-btn.purple{border-color:rgba(176,127,255,0.35);color:var(--purple);background:linear-gradient(135deg,rgba(176,127,255,0.07),var(--surface));}
     .action-btn.teal{border-color:rgba(45,212,191,0.35);color:var(--teal);background:linear-gradient(135deg,rgba(45,212,191,0.07),var(--surface));}
     .action-btn.wide{grid-column:1 / -1;justify-content:center;}
-    .action-btn.arm,.rbtn.arm{border-color:var(--amber) !important;color:#fff !important;background:rgba(245,166,35,0.18) !important;}
-    .action-btn.working,.rbtn.working{animation:pulse .9s ease-in-out infinite;pointer-events:none;}
+    .action-btn.arm,.rbtn.arm,.ritem.arm{border-color:var(--amber) !important;color:#fff !important;background:rgba(245,166,35,0.18) !important;}
+    .action-btn.working,.rbtn.working,.ritem.working{animation:pulse .9s ease-in-out infinite;pointer-events:none;}
     .rbtn{flex:1;padding:10px 8px;border-radius:8px;font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:0.06em;cursor:pointer;background:var(--surface);}
     .rbtn.restore{border:1px solid rgba(126,203,53,0.45);color:var(--green);background:linear-gradient(135deg,rgba(126,203,53,0.1),var(--surface));}
     .rbtn.keep{border:1px solid var(--border2);color:var(--text);}
@@ -419,13 +419,17 @@ function bp(args, timeoutMs) { return sh('sh ' + BP + ' ' + args, timeoutMs); }
 
 // ── One action at a time ─────────────────────────────────────────────────────
 var BUSY = false;
-async function act(btn, cmd, ms) {
+// okRe: the answer that means done; any other answer is shown as an error
+async function act(btn, cmd, ms, okRe) {
   if (BUSY) { toast('Wait - the previous action is still running', 'err'); return; }
   BUSY = true; document.body.classList.add('locked');
   if (btn) btn.classList.add('working');
   try {
     var out = (await bp(cmd, ms || 60000)).trim();
-    toast(out.split('\n').pop() || 'Done', 'ok');
+    var last = out.split('\n').pop() || 'No answer';
+    toast(last, okRe && !okRe.test(last) ? 'err' : 'ok');
+  } catch (e) {
+    toast('Failed: ' + (e.message || e), 'err');
   } finally {
     if (btn) btn.classList.remove('working');
     BUSY = false; document.body.classList.remove('locked');
@@ -547,7 +551,7 @@ async function renderRescue(st) {
   box.style.display = 'block';
   if (gave && !items) {
     $('rescueTitle').textContent = 'Gave up';
-    $('rescueMeta').innerHTML = 'Both rescue levels were used and the problem stayed.<br>It is not caused by modules or scripts, so the protector stopped rebooting.';
+    $('rescueMeta').innerHTML = 'Both rescue levels were used, or there was nothing left to switch off, and the problem stayed.<br>It is not caused by modules or scripts, so the protector stopped rebooting.';
     $('rescueItems').innerHTML = ''; $('rescueBtns').style.display = 'none';
     return;
   }
@@ -560,10 +564,14 @@ async function renderRescue(st) {
   var key = st.rescue_time + '/' + items;
   if (key === _rescueKey) return;
   _rescueKey = key;
-  var list = await bp('rescue-list');
-  $('rescueItems').innerHTML = (list || '').split('\n').filter(Boolean).map(function (l) {
+  var list;
+  try { list = await bp('rescue-list'); } catch (e) { _rescueKey = ''; return; }
+  // only lines restore-item takes (a shell error is no item); none while items wait: asked again
+  var lines = (list || '').split('\n').filter(function (l) { return /^(module:.|script:\/)/.test(l); });
+  if (!lines.length) _rescueKey = '';
+  $('rescueItems').innerHTML = lines.map(function (l) {
     var v = l.indexOf('script:') === 0 ? l.slice(7).split('/').pop() + ' (script)' : l.replace(/^module:/, '');
-    return '<span>' + esc(v) + '</span>';
+    return '<button class="ritem" type="button" data-item="' + esc(l) + '" onclick="restoreItem(this)">' + esc(v) + '</button>';
   }).join('');
 }
 
@@ -599,7 +607,8 @@ function card(kind, key, name, sub, state, allow) {
 // Modules and scripts are read in parallel; a second call while one runs is skipped
 var _modsRun = null;
 function loadModules() {
-  if (!_modsRun) _modsRun = _loadModules().finally(function () { _modsRun = null; });
+  if (!_modsRun) _modsRun = _loadModules().catch(function (e) { toast('Module list failed: ' + (e.message || e), 'err'); })
+    .finally(function () { _modsRun = null; });
   return _modsRun;
 }
 async function _loadModules() {
@@ -628,7 +637,9 @@ async function _loadModules() {
 async function toggleAllow(el) {
   var c = el.closest('.card'), on = el.checked ? 1 : 0;
   c.classList.add('loading');
-  var out = (await bp((el.dataset.kind === 'script' ? 'allow-script ' : 'allow-module ') + q(el.dataset.key) + ' ' + on)).trim();
+  var out;
+  try { out = (await bp((el.dataset.kind === 'script' ? 'allow-script ' : 'allow-module ') + q(el.dataset.key) + ' ' + on)).trim(); }
+  catch (e) { out = 'Failed: ' + (e.message || e); }
   c.classList.remove('loading');
   if (out !== 'ok') { el.checked = !el.checked; toast(out || 'Failed', 'err'); return; }
   toast(on ? el.dataset.key + ' will never be disabled' : el.dataset.key + ' can be disabled by a rescue', 'ok');
@@ -669,13 +680,18 @@ function settingCard(s) {
     '<div class="card-key wrap">' + esc(s.hint) + '</div></div>' + right + '</div>';
 }
 async function loadSettings() {
-  CONF = parseKV(await bp('conf'));
+  var c;
+  try { c = parseKV(await bp('conf')); } catch (e) { toast('Settings failed: ' + (e.message || e), 'err'); return; }
+  // an answer without every setting (a shell error, no answer) keeps the settings shown before
+  if (!SETTINGS.every(function (s) { return c[s.key] != null; })) { toast('Settings: bp.sh did not answer', 'err'); return; }
+  CONF = c;
   $('setDetect').innerHTML = SETTINGS.filter(function (s) { return s.grp === 'detect'; }).map(settingCard).join('');
   $('setWatch').innerHTML = SETTINGS.filter(function (s) { return s.grp === 'watch'; }).map(settingCard).join('');
 }
 async function saveSetting(key, value) {
   var c = $('set-' + key); c.classList.add('loading');
-  var out = (await bp('set-conf ' + key + ' ' + value)).trim();
+  var out;
+  try { out = (await bp('set-conf ' + key + ' ' + value)).trim(); } catch (e) { out = 'Failed: ' + (e.message || e); }
   c.classList.remove('loading');
   if (out !== 'ok') { toast(out || 'Failed', 'err'); return false; }
   CONF[key] = String(value); toast('Saved - applies from the next boot', 'ok');
@@ -683,23 +699,27 @@ async function saveSetting(key, value) {
 }
 var stepTimers = {};
 function step(key, dir) {
-  var s = SETTINGS.filter(function (x) { return x.key === key; })[0], cur = num(CONF[key]), i = s.steps.indexOf(cur);
-  if (i < 0) { i = 0; while (i < s.steps.length - 1 && s.steps[i] < cur) i++; }
-  i = Math.max(0, Math.min(s.steps.length - 1, i + dir));
-  var nv = s.steps[i]; if (nv === cur) return;
+  var s = SETTINGS.filter(function (x) { return x.key === key; })[0], cur = num(CONF[key]);
+  // the next step above or below the value, also when the value lies between two steps (set by hand)
+  var next = s.steps.filter(function (x) { return dir > 0 ? x > cur : x < cur; });
+  var nv = dir > 0 ? next[0] : next[next.length - 1]; if (nv == null) return;
   CONF[key] = String(nv); $('val-' + key).textContent = s.fmt(nv);
   clearTimeout(stepTimers[key]);
-  stepTimers[key] = setTimeout(function () { saveSetting(key, nv).then(loadStatus); }, 700);
+  // a save that failed shows the saved settings again
+  stepTimers[key] = setTimeout(function () { saveSetting(key, nv).then(function (ok) { return ok ? loadStatus() : loadSettings(); }); }, 700);
 }
 async function setToggle(key, el) { if (!await saveSetting(key, el.checked ? 1 : 0)) el.checked = !el.checked; loadStatus(); }
 
 // ── Actions (tap twice) ──────────────────────────────────────────────────────
-function restoreAll(b) { if (armed(b, 'Sure? tap again')) act(b, 'restore'); }
-function keepDisabled(b) { if (armed(b, 'Sure? tap again')) act(b, 'dismiss'); }
-function trustNow(b) { if (armed(b, 'Trust what<br>runs now?')) act(b, 'trust-now', 90000); }
-function restartUi(b) { if (armed(b, 'Restart?<br>tap again')) act(b, 'restart-systemui'); }
-function disableAll(b) { if (armed(b, 'Disable all?<br>tap again')) act(b, 'disable-all', 90000); }
-function enableAll(b) { if (armed(b, 'Enable all?<br>tap again')) act(b, 'enable-all'); }
+// each passes the answer bp.sh gives when it is done: any other answer (a shell error, no answer) shows as an error
+function restoreAll(b) { if (armed(b, 'Sure? tap again')) act(b, 'restore', 60000, /^Re-enabled \d+ item/); }
+// one item of the rescue: the answer names it; a refusal (not waiting, cannot switch on) shows as an error
+function restoreItem(b) { if (armed(b, 'Restore? tap again')) act(b, 'restore-item ' + q(b.dataset.item), 60000, /^Re-enabled |on already;/); }
+function keepDisabled(b) { if (armed(b, 'Sure? tap again')) act(b, 'dismiss', 60000, /^Rescue closed\./); }
+function trustNow(b) { if (armed(b, 'Trust what<br>runs now?')) act(b, 'trust-now', 90000, /now trusted/); }
+function restartUi(b) { if (armed(b, 'Restart?<br>tap again')) act(b, 'restart-systemui', 60000, /^SystemUI restarted\./); }
+function disableAll(b) { if (armed(b, 'Disable all?<br>tap again')) act(b, 'disable-all', 90000, /^Disabled \d+ item/); }
+function enableAll(b) { if (armed(b, 'Enable all?<br>tap again')) act(b, 'enable-all', 60000, /^Enabled \d+ module/); }
 
 // ── Log ──────────────────────────────────────────────────────────────────────
 var FILTER = 'all', LOG_TEXT = '';
@@ -710,6 +730,9 @@ function setFilter(f) {
   renderLog();
 }
 function lineClass(l) {
+  // lines that hold "rescue" or "good boot" without being a rescue or a good boot
+  if (/No more reboots/.test(l)) return 'bad';
+  if (/Not trusting|Rescue closed|Volume Up pressed/.test(l)) return 'warn';
   if (/RESCUE|FAILURE|Gave up|Boot loop|not caused by modules/i.test(l)) return 'bad';
   if (/restarted|not running|did not|Soft reboot|Volume Up|Not trusting|going (straight )?to level|Rescue closed/i.test(l)) return 'warn';
   if (/Good boot|trusted|restored|Restore done|Boot completed/i.test(l)) return 'good';
@@ -742,7 +765,7 @@ async function loadLog(auto) {
     var text = await bp('log', 20000);
     if (auto && text === LOG_TEXT) return;   // nothing new - do not touch the page
     LOG_TEXT = text; renderLog(!!auto);
-  })().finally(function () { _logRun = null; });
+  })().catch(function (e) { toast('Log failed: ' + (e.message || e), 'err'); }).finally(function () { _logRun = null; });
   return _logRun;
 }
 // execCommand works in every root manager WebView; the Clipboard API is the backup
@@ -770,11 +793,17 @@ async function saveLog(b) {
   try {
     var out = (await bp('save-log', 60000)).trim().split('\n').pop();
     toast(out || 'Save failed', /^Saved/.test(out) ? 'ok' : 'err');
+  } catch (e) {
+    toast('Save failed: ' + (e.message || e), 'err');
   } finally { b.classList.remove('working'); }
 }
 async function clearLog(b) {
   if (!armed(b, 'sure?')) return;
-  await bp('clear-log'); await loadLog(); toast('Log cleared', 'ok'); loadStatus();
+  var out;
+  try { out = (await bp('clear-log')).trim(); } catch (e) { toast('Clear failed: ' + (e.message || e), 'err'); return; }
+  // the answer bp.sh gives when done: any other (a shell error, no answer) shows as an error
+  var last = out.split('\n').pop() || 'No answer', done = last === 'Log cleared.';
+  await loadLog(); toast(done ? 'Log cleared' : last, done ? 'ok' : 'err'); loadStatus();
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────

@@ -27,8 +27,14 @@ require_new_magisk() {
 # ---------- recovery rescue ----------
 
 ID=bootloop-protector
-DATA=/data/adb/bootloop-protector
+ADB="${BP_ROOT:-}/data/adb"
+DATA=$ADB/bootloop-protector
 LIST=$DATA/state/rescue.list
+
+# rescue_log TEXT - a line in the module log, worded like a rescue at boot
+rescue_log() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') [recovery] $*" >> "$DATA/bp.log"
+}
 
 clean_list() {
   [ -f "$1" ] || return 0
@@ -52,9 +58,16 @@ disable_in() {
       continue
     fi
     [ -f "$m/disable" ] && continue
+    # listed first, like a rescue at boot; counted only when it was switched off
     echo "module:$id" >> "$LIST"
-    touch "$m/disable" && chmod 644 "$m/disable"
-    ui_print "- Disabled $id"
+    if touch "$m/disable"; then
+      chmod 644 "$m/disable"
+      rescue_log "  disabled module $id"
+      ui_print "- Disabled $id"
+      count=$((count + 1))
+    else
+      ui_print "! Could not disable $id"
+    fi
   done
 }
 
@@ -63,36 +76,42 @@ recovery_rescue() {
   ui_print "  Bootloop Protector - recovery rescue"
   ui_print " "
   mount /data 2>/dev/null
-  if [ ! -d /data/adb ]; then
+  if [ ! -d "$ADB" ]; then
     ui_print "! /data/adb is not reachable. Is /data decrypted?"
     exit 1
   fi
   mkdir -p "$DATA/state"
-  before=$(cat "$LIST" 2>/dev/null | wc -l)
-  META=$(readlink /data/adb/metamodule 2>/dev/null)
+  rescue_log "RESCUE from recovery flash"
+  count=0
+  META=$(readlink "$ADB/metamodule" 2>/dev/null)
   META=${META%/}
   META=${META##*/}
 
-  for d in /data/adb/post-fs-data.d /data/adb/post-mount.d /data/adb/service.d /data/adb/boot-completed.d; do
+  for d in "$ADB/post-fs-data.d" "$ADB/post-mount.d" "$ADB/service.d" "$ADB/boot-completed.d"; do
     [ -d "$d" ] || continue
-    for s in "$d"/* "$d"/.[!.]*; do
+    for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] && [ -x "$s" ] || continue
       if clean_list "$DATA/allowed-scripts.txt" | grep -Fxq -e "${s##*/}"; then
         ui_print "- Keeping ${s##*/} (allowed)"
         continue
       fi
       echo "script:$s" >> "$LIST"
-      chmod 644 "$s"
-      ui_print "- Disabled script ${s##*/}"
+      if chmod 644 "$s"; then
+        rescue_log "  disabled script $s"
+        ui_print "- Disabled script ${s##*/}"
+        count=$((count + 1))
+      else
+        ui_print "! Could not disable script ${s##*/}"
+      fi
     done
   done
 
-  [ -d /data/adb/modules ] && disable_in /data/adb/modules
+  [ -d "$ADB/modules" ] && disable_in "$ADB/modules"
 
   # Older KernelSU / APatch keep modules in an image
-  for img in /data/adb/ksu/modules.img /data/adb/ap/modules.img; do
+  for img in "$ADB/ksu/modules.img" "$ADB/ap/modules.img"; do
     [ -f "$img" ] || continue
-    mnt=/data/local/tmp/bp-modules
+    mnt="${BP_ROOT:-}/data/local/tmp/bp-modules"
     mkdir -p "$mnt"
     if mount -t ext4 -o loop "$img" "$mnt" 2>/dev/null || mount "$img" "$mnt" 2>/dev/null; then
       ui_print "- Found $img"
@@ -104,15 +123,14 @@ recovery_rescue() {
     rmdir "$mnt" 2>/dev/null
   done
 
-  printf 'time=%s\nlevel=2\nreason=recovery flash\ncount=%s\n' "$(date +%s)" \
-    "$(( $(cat "$LIST" 2>/dev/null | wc -l) - before ))" > "$DATA/state/last-rescue"
+  printf 'time=%s\nlevel=2\nreason=recovery flash\ncount=%s\n' "$(date +%s)" "$count" > "$DATA/state/last-rescue"
   # This was a full (level 2) rescue: start counting fresh, so the next boot
   # does not run another rescue at once, and a failure after it gives up
   # instead of rebooting again
   echo 0 > "$DATA/state/attempts"
   echo 2 > "$DATA/state/level"
   rm -f "$DATA/state/gaveup"
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [recovery] RESCUE from recovery flash" >> "$DATA/bp.log"
+  rescue_log "RESCUE done - $count item(s) disabled"
   ui_print " "
   ui_print "- Done. Reboot the phone."
   ui_print "- Use the Action button or WebUI to restore them later."
@@ -126,8 +144,8 @@ if [ "$BOOTMODE" != true ]; then
 fi
 
 mount /data 2>/dev/null
-[ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
-. /data/adb/magisk/util_functions.sh
+[ -f "$ADB/magisk/util_functions.sh" ] || require_new_magisk
+. "$ADB/magisk/util_functions.sh"
 [ "$MAGISK_VER_CODE" -lt 20400 ] && require_new_magisk
 install_module
 exit 0
