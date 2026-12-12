@@ -156,7 +156,7 @@ mod_fp() {
 list_scripts() {
   for d in $SCRIPT_DIRS; do
     [ -d "$d" ] || continue
-    for s in "$d"/* "$d"/.[!.]*; do
+    for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] && [ -x "$s" ] && echo "$s"
     done
   done
@@ -296,16 +296,16 @@ restore() {
       case "$line" in
         module:*)
           id="${line#module:}"
-          if [ -f "$MODULES_DIR/$id/disable" ]; then
-            rm -f "$MODULES_DIR/$id/disable"
+          # counted by whether it was switched on (like the rescue counts what it switched off)
+          if [ -f "$MODULES_DIR/$id/disable" ] && rm -f "$MODULES_DIR/$id/disable"; then
             bp_log "  restored module $id"
             n=$((n + 1))
           fi
           ;;
         script:*)
           s="${line#script:}"
-          if [ -f "$s" ]; then
-            chmod 755 "$s"
+          # a script that runs already (switched on by hand, or listed twice) is not counted again
+          if [ -f "$s" ] && [ ! -x "$s" ] && chmod 755 "$s"; then
             bp_log "  restored script $s"
             n=$((n + 1))
           fi
@@ -375,12 +375,20 @@ refresh_desc() {
     set_desc "❌ Gave up: the boot problem is not caused by modules or scripts. Check the log."
     return
   fi
-  if [ -f "$BP_STATE/last-rescue" ]; then
+  # only while something waits for Restore, like the Action button and the WebUI: everything
+  # that waits (the number bp.sh status and the WebUI show), by name when it is one item
+  if [ -f "$BP_STATE/last-rescue" ] && [ -s "$BP_STATE/rescue.list" ]; then
     lvl=$(grep '^level=' "$BP_STATE/last-rescue" | cut -d= -f2)
-    cnt=$(grep '^count=' "$BP_STATE/last-rescue" | cut -d= -f2)
+    cnt=$(grep -c . "$BP_STATE/rescue.list")
     _rt=$(grep '^time=' "$BP_STATE/last-rescue" | cut -d= -f2)
     when=$(date -d "@$_rt" '+%d.%m %H:%M' 2>/dev/null || echo "$_rt")
-    set_desc "⚠️ Rescued $when: $cnt item(s) disabled (level $lvl). Tap Action to restore them."
+    if [ "$cnt" = 1 ]; then
+      _it=$(grep . "$BP_STATE/rescue.list")
+      case "$_it" in script:*) _it="${_it##*/} (script)" ;; *) _it=${_it#module:} ;; esac
+      set_desc "⚠️ Rescued $when: $_it disabled (level $lvl). Tap Action to restore it."
+    else
+      set_desc "⚠️ Rescued $when: $cnt item(s) disabled (level $lvl). Tap Action to restore them."
+    fi
     return
   fi
   if [ "$(conf_num SYSTEMUI_MONITOR 1 0 1)" = 1 ]; then ui="SystemUI 🟢"; else ui="SystemUI ⚪ off"; fi

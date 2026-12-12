@@ -15,6 +15,24 @@ zmax=$(conf_num ZYGOTE_MAX_RESTARTS 4 2 20)
 monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)
 trust_min=$(conf_num TRUST_MINUTES 10 1 120)
 volkey=$(conf_num VOLKEY_RESCUE 1 0 1)
+# a boot that started with a rescue waiting for Restore ran without the rescued items:
+# its setup is not trusted, also when the rescue is closed during the boot
+rescue_waiting=0
+[ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
+# what runs in this boot: a module or script switched on later (in the stability window)
+# did not run, so it is left out of this boot's snapshot and is not trusted; a script is kept
+# with its checksum (as in take_snapshot): one changed since this start did not run either
+ran=$NL
+for m in "$MODULES_DIR"/*/; do
+  m="${m%/}"
+  [ -d "$m" ] || continue
+  [ -f "$m/disable" ] || [ -f "$m/remove" ] || ran="${ran}module:${m##*/}$NL"
+done
+ran="$ran$(list_scripts | while IFS= read -r s; do echo "script:$s $(cksum < "$s" | cut -d' ' -f1)"; done)$NL"
+# kept for bp.sh trust-now under this boot's id (a record of an older boot does not count);
+# a record that cannot be written is removed, so trust-now refuses instead of guessing
+{ echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf '%s' "$ran" | grep -v '^$'; } | cat > "$BP_STATE/ran.tmp" &&
+  mv -f "$BP_STATE/ran.tmp" "$BP_STATE/ran" || rm -f "$BP_STATE/ran" "$BP_STATE/ran.tmp"
 
 # sys.shutdown.requested is set by a reboot from the power menu; a reboot that goes
 # straight to init (adb reboot, setprop sys.powerctl) only sets sys.powerctl
@@ -135,7 +153,17 @@ done
 state_set attempts 0
 state_set level 0
 rm -f "$BP_STATE/gaveup"
+# a rescue made during this boot also counts: the snapshot lacks what it switched off
+[ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
 take_snapshot "$BP_STATE/candidate"
+# only what ran in this boot (see ran above)
+if [ -f "$BP_STATE/candidate" ]; then
+  while IFS= read -r line; do
+    case "$line" in script:*) k=$line ;; *) k=${line% *} ;; esac
+    case "$ran" in *"$NL$k$NL"*) echo "$line" ;; esac
+  done < "$BP_STATE/candidate" | cat > "$BP_STATE/candidate.tmp" &&
+    mv -f "$BP_STATE/candidate.tmp" "$BP_STATE/candidate" || rm -f "$BP_STATE/candidate" "$BP_STATE/candidate.tmp"
+fi
 bp_log "Good boot"
 refresh_desc
 
@@ -158,6 +186,9 @@ while :; do
       # Modules are switched off by a rescue - this is not the real setup
       rm -f "$BP_STATE/candidate"
       bp_log "Not trusting this setup - a rescue is waiting for Restore"
+    elif [ "$rescue_waiting" = 1 ]; then
+      rm -f "$BP_STATE/candidate"
+      bp_log "Not trusting this setup - it ran with a rescue waiting for Restore"
     else
       mv -f "$BP_STATE/candidate" "$BP_STATE/baseline" &&
       bp_log "Setup trusted after $trust_min min without problems"

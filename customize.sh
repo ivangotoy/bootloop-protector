@@ -1,8 +1,9 @@
 #!/system/bin/sh
 # Bootloop Protector - installer
 
-DATA=/data/adb/bootloop-protector
-OLD=/data/adb/modules/YetAnotherBootloopProtector
+DATA="${BP_ROOT:-}/data/adb/bootloop-protector"
+OLD="${BP_ROOT:-}/data/adb/modules/YetAnotherBootloopProtector"
+YABP="${BP_ROOT:-}/data/adb/YABP"
 
 ui_print " "
 ui_print "  Bootloop Protector"
@@ -31,12 +32,12 @@ for key in $(grep -o '^[A-Z_]*=' "$MODPATH/defaults/config" | tr -d '='); do
 done
 
 # Take over the allow lists of the old module, then remove everything it left behind
-if [ -d /data/adb/YABP ]; then
+if [ -d "$YABP" ]; then
   for f in allowed-modules.txt allowed-scripts.txt; do
-    [ -f "/data/adb/YABP/$f" ] || continue
+    [ -f "$YABP/$f" ] || continue
     # a hand-edited list may lack the final newline: appends start a line of their own
     if [ -s "$DATA/$f" ] && [ -n "$(tail -c 1 "$DATA/$f")" ]; then echo >> "$DATA/$f"; fi
-    sed -e 's/\r$//' -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "/data/adb/YABP/$f" | grep -v '^$' |
+    sed -e 's/\r$//' -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$YABP/$f" | grep -v '^$' |
       while IFS= read -r entry; do
         if ! grep -Fxq -e "$entry" "$DATA/$f"; then
           printf '%s\n' "$entry" >> "$DATA/$f"
@@ -46,8 +47,8 @@ if [ -d /data/adb/YABP ]; then
   done
 fi
 n=0
-for f in /data/adb/YABP /data/adb/service.d/.status.sh /data/adb/systemui.monitor.disable \
-         /data/adb/.tmp.lock /data/local/tmp/service.log; do
+for f in "$YABP" "${BP_ROOT:-}/data/adb/service.d/.status.sh" "${BP_ROOT:-}/data/adb/systemui.monitor.disable" \
+         "${BP_ROOT:-}/data/adb/.tmp.lock" "${BP_ROOT:-}/data/local/tmp/service.log"; do
   if [ -e "$f" ]; then
     rm -rf "$f"
     n=$((n + 1))
@@ -62,8 +63,12 @@ set_perm_recursive "$DATA" 0 0 0700 0600
 ui_print " "
 ui_print "- All data lives in $DATA"
 ui_print "- After the next boot the module learns your setup."
-tm=$(grep -m1 '^TRUST_MINUTES=' "$DATA/config" | cut -d= -f2 | tr -d '\r\t ')
+tm=$(grep -m1 '^TRUST_MINUTES=' "$DATA/config" | cut -d= -f2- | tr -d '\r\t ')
 case "$tm" in ''|*[!0-9]*) tm=10 ;; esac
+# read like the module reads it (conf_num in common.sh): leading zeros dropped, and 4 or more
+# digits are out of the range 1-120 (and too big for test)
+tm=${tm#"${tm%%[!0]*}"}
+case "$tm" in ''|????*) tm=10 ;; esac
 { [ "$tm" -lt 1 ] || [ "$tm" -gt 120 ]; } && tm=10
 ui_print "  It becomes trusted after $tm minutes without problems."
 ui_print " "

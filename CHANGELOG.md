@@ -1,3 +1,27 @@
+## Unreleased
+
+- The module card no longer says "Rescued: 0 item(s) disabled" after a rescue that switched nothing off
+- A boot that started with a rescue waiting for Restore is not trusted, also when the rescue is restored or closed during it
+- Trust setup now (bp.sh trust-now) is refused while a rescue waits for Restore, with a message to restore first
+- Trust setup now trusts only what ran in this boot: a module switched on, or a script made executable or changed, since the boot stays new and is named in the answer. Without a record of this boot it asks for a reboot
+- A module switched on, or a general script made executable or changed, after the boot started is no longer trusted with that boot
+- General scripts whose name starts with two dots (..name) are listed, trusted and switched off like the other scripts
+- Restore and Enable all count only what they switched back on
+- The module card shows every item that waits for Restore, the same number as the WebUI and the Action button, and names the item when only one waits
+- Restore one item: tap an item of the rescue twice in the WebUI, or run bp.sh restore-item module:ID|script:PATH; the rescue stays open until nothing waits
+- bp.sh rescue-list with nothing waiting and bp.sh log before the first log rotation exit 0
+- A rescue by flashing the zip in recovery writes what it switched off to the log, counts only what it switched off, and shows an item it could not switch off as "! Could not disable"
+- The installer's "trusted after N minutes" reads the setting like the module does (leading zeros, too many digits, a second =)
+- WebUI: a command that fails or gets no answer in time is shown as an error; a setting that could not be saved shows the saved value again, and a failed settings read keeps the settings shown before
+- WebUI: the items of a rescue show only real items, not an error line
+- WebUI log: "Volume Up pressed", "Not trusting this setup" and "Rescue closed" lines are amber, and "No more reboots until a good boot." is red
+- WebUI settings: + on a value between two steps goes to the next step above it
+- WebUI: the Gave up box also names level 2 with nothing left to switch off
+- Help: the module badges table also lists REMOVING, NOT EXECUTABLE and PROTECTOR
+- Help and README: the log is read with bp.sh log, which also shows the older part kept after a rotation
+- README: an "After a rescue" section, the full bp.sh command table, and which limits the WebUI can change
+- Tests: tests/webui.js runs the WebUI script under node from tests/run.sh, and run.sh covers the changes above
+
 ## v1.6
 
 - When a file cannot be written (a full /data), Never disable, set-conf and trust-now report

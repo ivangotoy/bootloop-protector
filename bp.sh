@@ -88,7 +88,7 @@ cmd_scripts() {
   load_lists
   for d in $SCRIPT_DIRS; do
     [ -d "$d" ] || continue
-    for s in "$d"/* "$d"/.[!.]*; do
+    for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
       [ -f "$s" ] || continue
       n="${s##*/}"
       allow=0
@@ -194,13 +194,68 @@ case "$1" in
     ;;
 
   rescue-list)
-    cat "$BP_STATE/rescue.list" 2>/dev/null
+    # nothing waits: no lines, and still a good answer (exit 0)
+    if [ -e "$BP_STATE/rescue.list" ]; then cat "$BP_STATE/rescue.list"; fi
     ;;
 
   restore)
     restore
     refresh_desc
     echo "Re-enabled $RESTORE_COUNT item(s). Reboot to apply."
+    ;;
+
+  restore-item)
+    # one item of the waiting rescue, as rescue-list prints it: switched on and taken off the list;
+    # the rescue stays open while other items wait. Only an item on the list is touched
+    item=$2
+    # one list line: a line break would match several lines
+    case "$item" in *"$NL"*) echo "Bad item"; exit 1 ;; module:?*|script:/?*) ;; *) echo "Bad item"; exit 1 ;; esac
+    if [ ! -s "$BP_STATE/rescue.list" ] || ! grep -Fxq -e "$item" "$BP_STATE/rescue.list"; then
+      echo "Not waiting for Restore: ${item#*:}"
+      exit 1
+    fi
+    on=0
+    case "$item" in
+      module:*)
+        name=${item#module:}
+        if [ -f "$MODULES_DIR/$name/disable" ]; then
+          rm -f "$MODULES_DIR/$name/disable" || { echo "Could not switch on $name"; exit 1; }
+          on=1
+        fi
+        ;;
+      script:*)
+        s=${item#script:}
+        name=${s##*/}
+        if [ -f "$s" ] && [ ! -x "$s" ]; then
+          chmod 755 "$s" || { echo "Could not switch on $name"; exit 1; }
+          on=1
+        fi
+        ;;
+    esac
+    [ "$on" = 1 ] && bp_log "  restored ${item%%:*} ${item#*:}"
+    # grep exits 1 when no line is left; a copy cut short by a full /data is caught by its line count
+    # (busybox grep does not report a failed write in its exit status)
+    keep=$(( $(grep -c . "$BP_STATE/rescue.list") - $(grep -Fxc -e "$item" "$BP_STATE/rescue.list") ))
+    grep -Fxv -e "$item" "$BP_STATE/rescue.list" > "$BP_STATE/rescue.list.tmp"
+    if [ "$?" -gt 1 ] || [ "$(grep -c . "$BP_STATE/rescue.list.tmp")" != "$keep" ] ||
+      ! mv -f "$BP_STATE/rescue.list.tmp" "$BP_STATE/rescue.list"; then
+      rm -f "$BP_STATE/rescue.list.tmp"
+      echo "Could not write rescue.list"
+      exit 1
+    fi
+    if [ "$on" = 1 ]; then msg="Re-enabled $name. Reboot to apply."; else msg="$name is on already; taken off the rescue."; fi
+    # like Restore: counted fresh, so a boot loop from the item switched on rescues it again
+    rm -f "$BP_STATE/gaveup"
+    state_set attempts 0
+    state_set level 0
+    if [ ! -s "$BP_STATE/rescue.list" ]; then
+      # nothing else waits: closed like a Restore
+      rm -f "$BP_STATE/rescue.list" "$BP_STATE/last-rescue"
+      msg="$msg Nothing else waits: the rescue is closed."
+    fi
+    bp_log "Restore of one item: $item ($on re-enabled)"
+    refresh_desc
+    echo "$msg"
     ;;
 
   dismiss)
@@ -222,7 +277,7 @@ case "$1" in
     en=0
     for m in "$MODULES_DIR"/*/; do
       m="${m%/}"
-      if [ -f "$m/disable" ]; then rm -f "$m/disable"; en=$((en + 1)); fi
+      if [ -f "$m/disable" ] && rm -f "$m/disable"; then en=$((en + 1)); fi
     done
     restore >/dev/null
     bp_log "Enabled all modules ($en)"
@@ -231,11 +286,37 @@ case "$1" in
     ;;
 
   trust-now)
-    take_snapshot "$BP_STATE/baseline" || { echo "Could not write the trusted setup"; exit 1; }
-    rm -f "$BP_STATE/candidate"
-    bp_log "Current setup marked as trusted by hand"
+    # the items a rescue switched off are not in the snapshot: they would look new after the restore
+    if [ -s "$BP_STATE/rescue.list" ]; then
+      echo "A rescue is waiting for Restore. Restore first, then trust the setup."
+      exit 1
+    fi
+    # only what ran in this boot: service.sh records it at the start of every boot (state/ran,
+    # scripts with their checksum);
+    # without a record of this boot nothing is trusted
+    # (an unreadable boot id cannot tell this boot from an older one: no record either)
+    bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    if [ -z "$bid" ] || [ "$(head -n 1 "$BP_STATE/ran" 2>/dev/null)" != "boot:$bid" ]; then
+      echo "No record of what runs in this boot. Reboot, then trust the setup."
+      exit 1
+    fi
+    RAN="$NL$(cat "$BP_STATE/ran")$NL"
+    take_snapshot "$BP_STATE/trust" || { echo "Could not write the trusted setup"; exit 1; }
+    while IFS= read -r line; do
+      case "$line" in script:*) k=$line ;; *) k=${line% *} ;; esac
+      case "$RAN" in *"$NL$k$NL"*) echo "$line" ;; esac
+    done < "$BP_STATE/trust" | cat > "$BP_STATE/baseline.tmp" &&
+      late=$(( $(wc -l < "$BP_STATE/trust") - $(wc -l < "$BP_STATE/baseline.tmp") )) &&
+      mv -f "$BP_STATE/baseline.tmp" "$BP_STATE/baseline" ||
+      { rm -f "$BP_STATE/baseline.tmp" "$BP_STATE/trust"; echo "Could not write the trusted setup"; exit 1; }
+    rm -f "$BP_STATE/trust" "$BP_STATE/candidate"
+    bp_log "Current setup marked as trusted by hand ($late item(s) switched on or changed since the boot left out)"
     refresh_desc
-    echo "Current setup is now trusted."
+    if [ "$late" = 0 ]; then
+      echo "Current setup is now trusted."
+    else
+      echo "Current setup is now trusted, except $late item(s) switched on or changed since the boot: they did not run yet and stay new."
+    fi
     ;;
 
   restart-systemui)
@@ -246,13 +327,16 @@ case "$1" in
     ;;
 
   log)
-    cat "$BP_LOG.old" "$BP_LOG" 2>/dev/null
+    # the older part only exists after a rotation: a missing file is no failure
+    for f in "$BP_LOG.old" "$BP_LOG"; do
+      if [ -e "$f" ]; then cat "$f" || exit 1; fi
+    done
     ;;
 
   save-log)
     # Log plus a short report (version, device, settings, rescue, modules) for bug reports
     dir=""
-    for d in /sdcard/Download /storage/emulated/0/Download; do
+    for d in "${BP_ROOT:-}/sdcard/Download" "${BP_ROOT:-}/storage/emulated/0/Download"; do
       [ -d "$d" ] && { dir=$d; break; }
     done
     [ -n "$dir" ] || { echo "Download folder not found"; exit 1; }
@@ -312,8 +396,8 @@ case "$1" in
   *)
     echo "Commands: status, modules, scripts, conf, set-conf KEY VALUE,"
     echo "          allow-module ID 0|1, allow-script NAME 0|1, rescue-list,"
-    echo "          restore, dismiss, disable-all, enable-all, trust-now,"
-    echo "          restart-systemui, log, save-log, clear-log"
+    echo "          restore, restore-item module:ID|script:PATH, dismiss, disable-all,"
+    echo "          enable-all, trust-now, restart-systemui, log, save-log, clear-log"
     exit 1
     ;;
 esac

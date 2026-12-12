@@ -203,6 +203,9 @@
     <tr><td><span class="badge b-bad">DISABLED BY RESCUE</span></td><td>Switched off by the protector. Restore brings it back.</td></tr>
     <tr><td><span class="badge b-dim">DISABLED</span></td><td>Switched off by you.</td></tr>
     <tr><td><span class="badge b-teal">KEPT ON RESCUE</span></td><td>Set to Never disable.</td></tr>
+    <tr><td><span class="badge b-dim">REMOVING</span></td><td>Marked for removal in the root manager, gone after the next reboot.</td></tr>
+    <tr><td><span class="badge b-dim">NOT EXECUTABLE</span></td><td>A general script that is not executable, so it does not run.</td></tr>
+    <tr><td><span class="badge b-teal">PROTECTOR</span></td><td>This module. It is always on and never switched off by a rescue.</td></tr>
   </table></div>
 </div>
 
@@ -245,12 +248,15 @@
   everything that was switched off.</p>
   <ul>
     <li><strong>Restore all</strong> - switches everything back on. Use it after you removed or fixed the bad module, or to test again. If the problem comes back, the protector catches it again.</li>
+    <li><strong>One item</strong> - tap an item in the list twice to switch only it back on, and reboot. A boot loop it causes is caught again; the rescue stays open until nothing waits.</li>
     <li><strong>Keep disabled</strong> - closes the rescue; the items stay off until you switch them on in the root manager.</li>
   </ul>
   <p>The <strong>Action</strong> button on the module card does the same as Restore all. Without a
   rescue it shows the status and the last log lines.</p>
   <p class="note">While a rescue waits for your choice, the setup is not trusted - otherwise the switched
-  off modules would look new after a restore.</p>
+  off modules would look new after a restore. For the same reason <strong>Trust setup now</strong> is refused
+  while a rescue waits: restore first. It trusts only what ran in this boot: a module switched on (or a script
+  made executable or changed) since the boot stays new until a later boot trusts it.</p>
 </div>
 
 <div class="sec-title" id="settings">settings</div>
@@ -274,7 +280,7 @@
     <tr><td>🛡️ Armed | … | Setup trusted 🟢</td><td>All good.</td></tr>
     <tr><td>Learning setup 🟡</td><td>Waiting for the setup to become trusted.</td></tr>
     <tr><td>⏳ Booting…</td><td>The boot is running (shows the attempt number).</td></tr>
-    <tr><td>⚠️ Rescued …</td><td>A rescue switched things off. Tap Action to restore.</td></tr>
+    <tr><td>⚠️ Rescued …</td><td>A rescue switched things off: how many items wait for Restore, or the name when it is one. Tap Action to restore.</td></tr>
     <tr><td>❌ Gave up</td><td>The problem is not caused by modules. Check the log.</td></tr>
   </table></div>
 </div>
@@ -315,10 +321,10 @@
 <div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub">status</span>'</pre><div class="cmd-note">status</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
 <div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub">modules</span>'</pre><div class="cmd-note">modules with their badges</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
 <div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub">restore</span>'</pre><div class="cmd-note">bring back what the last rescue disabled</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
-<div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub"><span class="nw">trust-now</span></span>'</pre><div class="cmd-note">trust the current setup right away</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
+<div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub"><span class="nw">trust-now</span></span>'</pre><div class="cmd-note">trust what ran in this boot right away (refused while a rescue waits: restore first)</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
 <div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub"><span class="nw">allow-module</span> MODULE_ID 1</span>'</pre><div class="cmd-note">never disable a module</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
 <div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub"><span class="nw">set-conf</span> BOOT_TIMEOUT 120</span>'</pre><div class="cmd-note">change a setting</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
-<div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'cat /<wbr>data/<wbr>adb/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.log'</pre><div class="cmd-note">read the log</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
+<div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub">log</span>'</pre><div class="cmd-note">read the log, older part first</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
 <div class="cmd-row"><div class="cmd-main"><pre>su <span class="nw">-c</span> 'sh /<wbr>data/<wbr>adb/<wbr>modules/<wbr><span class="nw">bootloop-protector</span>/<wbr>bp.sh <span class="sub"><span class="nw">save-log</span></span>'</pre><div class="cmd-note">save the log with a short report to Download</div></div><button class="copy-btn" type="button" onclick="copyCode(this)"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>COPY</button></div>
 </div>
   <p>Run <code>bp.sh</code> without arguments for the full list.</p>

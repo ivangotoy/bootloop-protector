@@ -4,6 +4,7 @@
 # Syntax checks of every script, then the real module scripts run against a
 # fake /data/adb (BP_ROOT, see common.sh) with stub Android commands.
 # BP_TEST_SH picks the shell that runs the module scripts (default: sh).
+# tests/webui.js runs the WebUI script of webroot/index.html under node (skipped without node).
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 SH=${BP_TEST_SH:-sh}
@@ -46,6 +47,11 @@ mkdir -p "$W/bin"
 REAL_DATE=$(command -v date)
 cat > "$W/bin/date" <<EOF
 #!/bin/sh
+# while a test keeps \$STUB_R/clock.unset, the log stamp is that of a clock not set yet (1970)
+if [ -f "\$STUB_R/clock.unset" ] && [ "\$1" = '+%Y-%m-%d %H:%M:%S' ]; then
+  echo "1970-01-01 00:00:07"
+  exit 0
+fi
 # date +%s is a clock that moves STUB_TICK seconds per call
 if [ "\$1" = +%s ]; then
   t=\$(( \$(cat "\$STUB_R/clock") + \${STUB_TICK:-1} ))
@@ -86,6 +92,13 @@ cat > "$W/bin/chmod" <<EOF
 [ -f "\$STUB_R/chmod.fail" ] && exit 1
 exec "$REAL_CHMOD" "\$@"
 EOF
+# touch fails while a test keeps $STUB_R/touch.fail (a module that cannot be switched off)
+REAL_TOUCH=$(command -v touch)
+cat > "$W/bin/touch" <<EOF
+#!/bin/sh
+[ -f "\$STUB_R/touch.fail" ] && exit 1
+exec "$REAL_TOUCH" "\$@"
+EOF
 printf '#!/bin/sh\nexit 0\n' > "$W/bin/sleep"
 cat > "$W/bin/sync" <<'EOF'
 #!/bin/sh
@@ -99,6 +112,15 @@ c=""; [ $# -gt 0 ] && c=" holds $(cat "$1" 2>/dev/null)"
 echo "sync $*$c" >> "$STUB_R/calls"
 EOF
 chmod 755 "$W/bin"/*
+
+# A shell with sleep built in (mksh) would skip the sleep stub and wait for real: there the
+# scripts are sourced by a shell in which sleep is a function that runs the stub ($0 = script)
+RUN_SH=$SH
+if $SH -c 'type sleep' 2>/dev/null | grep -q builtin; then
+  printf '#!/bin/sh\nexec %s -c '"'"'sleep() { "%s/bin/sleep" "$@"; }; . "$0"'"'"' "$@"\n' "$SH" "$W" > "$W/run-sh"
+  chmod 755 "$W/run-sh"
+  RUN_SH=$W/run-sh
+fi
 
 # ---------- fake device ----------
 
@@ -129,11 +151,31 @@ add_mod() {
 
 add_script() { printf '#!/system/bin/sh\n' > "$ADB/service.d/$1"; chmod 755 "$ADB/service.d/$1"; }
 
+# ran_record - what service.sh records at the start of a boot (state/ran): this boot's id and every
+# module and script switched on now (scripts with their checksum); trust - that record, then bp.sh trust-now
+ran_record() {
+  {
+    echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    for _m in "$ADB"/modules/*/; do
+      _m=${_m%/}
+      [ -f "$_m/disable" ] || [ -f "$_m/remove" ] || echo "module:${_m##*/}"
+    done
+    for _s in "$ADB"/service.d/* "$ADB"/service.d/.[!.]* "$ADB"/service.d/..?*; do
+      [ -f "$_s" ] && [ -x "$_s" ] && echo "script:$_s $(cksum < "$_s" | cut -d' ' -f1)"
+    done
+  } > "$DATA/state/ran"
+}
+trust() { ran_record; run bp.sh trust-now; }
+
 # run SCRIPT [ARGS] - the real script from the repo, output in $R/out
 run() {
   _s=$1
   shift
-  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 120 $SH "$REPO/$_s" "$@") > "$R/out" 2>&1
+  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 120 $RUN_SH "$REPO/$_s" "$@") > "$R/out" 2>&1
+  _rc=$?
+  # a script stopped by the timeout (124 GNU, 143 busybox) did not reach its own end
+  case $_rc in 124|143) bad "$_s in ${R##*/} stopped by the 120 s timeout" ;; esac
+  return $_rc
 }
 
 # run_nofsz SCRIPT [ARGS] - like run, but every file write of the script fails (a full /data):
@@ -165,6 +207,15 @@ echo "Usage: sync" > "$R/sync.help"
 run post-fs-data.sh
 check "post-fs-data: sync without FILE support is not called" not has "$R/calls" "sync"
 check "post-fs-data: boot still counted without a one-file sync" [ "$(state attempts)" = 1 ]
+
+# the boot at the limit (attempt 3 of MAX_ATTEMPTS 3) is still allowed: only the boot after it rescues
+setup pfd-at-limit
+add_mod example_mod
+echo 2 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "post-fs-data: boot at the limit counted, card shows attempt 3 of 3" sh -c '[ "$(cat "$1")" = 3 ] && grep -qx "description=⏳ Booting... (attempt 3 of 3 allowed)" "$2"' sh "$DATA/state/attempts" "$MOD/module.prop"
+check "post-fs-data: boot at the limit starts no rescue" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && [ ! -e "$1/bootloop-protector/state/rescue.list" ] && ! grep -q RESCUE "$1/bootloop-protector/bp.log"' sh "$ADB"
+check "post-fs-data: boot at the limit: no reboot" not rebooted
 
 for c in empty zeros nul 08 junk; do
   setup "pfd-state-$c"
@@ -253,7 +304,7 @@ check "never-disable script named -x.sh kept by a rescue" executable -x.sh
 setup pfd-level1
 add_mod example_a
 add_mod example_b
-run bp.sh trust-now
+trust
 check "trust-now: trusted setup recorded" [ -s "$DATA/state/baseline" ]
 add_mod example_new
 add_mod example_b v2
@@ -274,7 +325,7 @@ check "restore: modules enabled again" not disabled example_new
 check "restore: rescue list closed" [ ! -f "$DATA/state/rescue.list" ]
 
 setup pfd-empty-baseline
-run bp.sh trust-now
+trust
 add_mod example_new
 add_mod example_other
 echo example_other >> "$DATA/allowed-modules.txt"
@@ -377,7 +428,7 @@ echo 99999999
 EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
-check "service: SystemUI gone while zygote is stopping is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while zygote is stopping is not logged" sh -c 'grep -q "Good boot" "$1" && [ -f "$2" ] && ! grep -q "SystemUI is not running" "$1"' sh "$DATA/bp.log" "$R/zygote.svc"
 check "service: SystemUI gone while zygote is stopping is no failure" not has "$DATA/bp.log" "FAILURE"
 check "service: SystemUI gone while zygote is stopping: no reboot by the module" not rebooted
 
@@ -410,7 +461,7 @@ echo 99999999
 EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
-check "service: SystemUI gone while getprop answers nothing is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI gone while getprop answers nothing is not logged" sh -c 'grep -q "Good boot" "$1" && [ -f "$2" ] && ! grep -q "SystemUI is not running" "$1"' sh "$DATA/bp.log" "$R/zygote.svc"
 check "service: SystemUI gone while getprop answers nothing is no failure" not has "$DATA/bp.log" "FAILURE"
 
 setup svc-sysui-one-poll
@@ -427,7 +478,7 @@ echo 99999999
 EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=60 run service.sh
-check "service: SystemUI missing in one poll only is not logged" not has "$DATA/bp.log" "SystemUI is not running"
+check "service: SystemUI missing in one poll only is not logged" sh -c 'grep -q "Good boot" "$1" && [ "$(cat "$2")" -gt 3 ] && ! grep -q "SystemUI is not running" "$1"' sh "$DATA/bp.log" "$R/sysui.n"
 check "service: SystemUI missing in one poll only is no failure" not has "$DATA/bp.log" "FAILURE"
 
 setup svc-sysui-ignore-epoch
@@ -435,7 +486,7 @@ conf SYSTEMUI_MONITOR 1
 echo 1 > "$R/boot_completed"
 echo 1800000000 > "$DATA/state/sysui-ignore"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
-check "service: a 10-digit sysui-ignore time keeps SystemUI ignored" not has "$DATA/bp.log" "FAILURE"
+check "service: a 10-digit sysui-ignore time keeps SystemUI ignored" sh -c 'grep -q "Good boot" "$1" && ! grep -q "FAILURE" "$1"' sh "$DATA/bp.log"
 
 setup svc-timeout
 conf BOOT_TIMEOUT 60
@@ -453,6 +504,44 @@ setup svc-conf-long
 conf BOOT_TIMEOUT 99999999999999999999
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
 check "config with 20 digits: default boot timeout applies" has "$DATA/bp.log" "Boot did not complete in 180s"
+
+# the log is rotated once it is above 512 KB (BP_LOG_MAX): at exactly 524288 bytes it grows, one byte
+# more and the next line moves it to bp.log.old (replacing the older one) and starts a new bp.log
+setup log-rotate
+head -c 524288 /dev/zero | tr '\0' x > "$DATA/bp.log"
+echo "example oldest part" > "$DATA/bp.log.old"
+run bp.sh set-conf MAX_ATTEMPTS 4
+check "log at 512 KB: not rotated, the line is added" sh -c '[ "$(wc -c < "$1")" -gt 524288 ] && tail -n 1 "$1" | grep -q "Setting MAX_ATTEMPTS=4$" && grep -qx "example oldest part" "$2"' sh "$DATA/bp.log" "$DATA/bp.log.old"
+cp "$DATA/bp.log" "$R/log.before"
+run bp.sh set-conf MAX_ATTEMPTS 5
+check "log above 512 KB: moved to bp.log.old, replacing the older part" cmp -s "$R/log.before" "$DATA/bp.log.old"
+check "log above 512 KB: the new log holds only the new line" sh -c '[ "$(grep -c . "$1")" = 1 ] && grep -q "Setting MAX_ATTEMPTS=5$" "$1"' sh "$DATA/bp.log"
+
+# a rescue in post-fs-data before the clock is set: its log lines say "(clock not set)" and its time is
+# the early clock; service.sh gives it the real time once the boot completed, and the module card
+# shows that time
+setup svc-early-rescue
+add_mod example_mod
+echo 3 > "$DATA/state/attempts"
+echo 5 > "$R/clock"
+touch "$R/clock.unset"
+run post-fs-data.sh
+check "rescue before the clock is set: log lines say (clock not set)" grep -q "^(clock not set)     \[post-fs-data\] RESCUE level 2" "$DATA/bp.log"
+check "rescue before the clock is set: early time recorded" grep -qx "time=6" "$DATA/state/last-rescue"
+rm -f "$R/clock.unset"
+echo 1700000000 > "$R/clock"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=3 run service.sh
+rt=$(sed -n 's/^time=//p' "$DATA/state/last-rescue")
+check "service: early rescue time replaced by the real time" sh -c '[ "$1" -gt 1700000000 ] && [ "$1" -lt 1700001000 ]' sh "${rt:-0}"
+check "service: module card shows the real rescue time" has "$MOD/module.prop" "description=⚠️ Rescued $(date -d "@${rt:-0}" '+%d.%m %H:%M'): example_mod disabled (level 2)."
+check "service: early rescue, the rest of the record kept" sh -c 'grep -qx level=2 "$1" && grep -qx count=1 "$1"' sh "$DATA/state/last-rescue"
+setup svc-rescue-time-kept
+printf 'time=1600000000\nlevel=1\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+echo module:example_mod > "$DATA/state/rescue.list"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=3 run service.sh
+check "service: a rescue with a real time keeps it" grep -qx "time=1600000000" "$DATA/state/last-rescue"
 
 # ---------- uninstall.sh ----------
 
@@ -588,9 +677,10 @@ check "set-conf, new setting cannot be appended: failure reported, no ok" sh -c 
 
 setup cli-trust-write-fails
 add_mod example_a
-run bp.sh trust-now
+trust
 cp "$DATA/state/baseline" "$R/baseline.before"
 add_mod example_new
+ran_record
 run_nofsz bp.sh trust-now
 check "trust-now, snapshot cannot be written: trusted setup unchanged" cmp -s "$R/baseline.before" "$DATA/state/baseline"
 check "trust-now, snapshot cannot be written: no temp copy left" [ ! -e "$DATA/state/baseline.tmp" ]
@@ -603,6 +693,977 @@ touch "$ADB/modules/example_a/disable" "$ADB/modules/example_b/disable"
 run bp.sh enable-all
 check "enable-all: reports the modules it enabled" hasx "$R/out" "Enabled 2 module(s). Reboot to apply."
 check "enable-all: modules enabled" not disabled example_a
+
+# restore counts what it switched on: a script that runs already (switched on by hand, or listed
+# twice after a switch-off that failed) or one that cannot be switched on is not counted
+setup cli-restore-counts
+add_script example.sh
+add_script example_hand.sh
+touch "$R/chmod.fail"
+run bp.sh disable-all
+rm -f "$R/chmod.fail"
+run bp.sh disable-all
+chmod 755 "$ADB/service.d/example_hand.sh"
+run bp.sh restore
+check "restore: counts only the script it switched on" hasx "$R/out" "Re-enabled 1 item(s). Reboot to apply."
+check "restore: script listed twice is logged once" [ "$(grep -c "restored script $ADB/service.d/example.sh$" "$DATA/bp.log")" = 1 ]
+check "restore: script switched on by hand is not logged as restored" not has "$DATA/bp.log" "restored script $ADB/service.d/example_hand.sh"
+check "restore: the switched-off script runs again" executable example.sh
+add_script example.sh
+chmod 644 "$ADB/service.d/example.sh"
+echo "script:$ADB/service.d/example.sh" > "$DATA/state/rescue.list"
+touch "$R/chmod.fail"
+run bp.sh restore
+rm -f "$R/chmod.fail"
+check "restore, script cannot be switched on: not counted" hasx "$R/out" "Re-enabled 0 item(s). Reboot to apply."
+
+setup cli-restore-rm-fails
+add_mod example_mod
+touch "$ADB/modules/example_mod/disable"
+echo module:example_mod > "$DATA/state/rescue.list"
+if [ "$(id -u)" = 0 ]; then
+  skip "restore and enable-all, module folder not writable (root writes any folder)"
+else
+  chmod 555 "$ADB/modules/example_mod"
+  run bp.sh restore
+  check "restore, module cannot be switched on: not counted" hasx "$R/out" "Re-enabled 0 item(s). Reboot to apply."
+  run bp.sh enable-all
+  check "enable-all, module cannot be switched on: not counted" hasx "$R/out" "Enabled 0 module(s). Reboot to apply."
+  chmod 755 "$ADB/modules/example_mod"
+fi
+
+# the read commands the WebUI parses: status (key=value lines), log (older file first) and rescue-list
+setup cli-status
+add_mod example_mod
+add_mod example_other
+trust
+conf MAX_ATTEMPTS 4
+echo 2 > "$DATA/state/attempts"
+echo 1 > "$DATA/state/level"
+touch "$ADB/modules/example_mod/disable" "$ADB/modules/example_other/disable" "$DATA/state/gaveup"
+printf 'module:example_mod\nmodule:example_other\n' > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=1\nreason=example\ncount=2\n' > "$DATA/state/last-rescue"
+printf 'example older line\n' > "$DATA/bp.log.old"
+printf 'example newer line\n' > "$DATA/bp.log"
+run bp.sh status
+check "status: every key the WebUI reads, in order" sh -c '[ "$(cut -d= -f1 "$1" | tr "\n" " ")" = "now uptime version attempts max_attempts level gaveup trusted trusted_time trust_minutes boot_completed systemui_monitor volkey systemui_pid zygote_pid rescue_time rescue_level rescue_reason rescue_count rescue_items log_size " ]' sh "$R/out"
+check "status: counter, limit and level" sh -c 'grep -qx attempts=2 "$1" && grep -qx max_attempts=4 "$1" && grep -qx level=1 "$1"' sh "$R/out"
+check "status: gave up, trusted, trust time and minutes" sh -c 'grep -qx gaveup=1 "$1" && grep -qx trusted=1 "$1" && grep -q "^trusted_time=[0-9][0-9]*$" "$1" && grep -qx trust_minutes=10 "$1"' sh "$R/out"
+check "status: watcher settings" sh -c 'grep -qx systemui_monitor=0 "$1" && grep -qx volkey=0 "$1"' sh "$R/out"
+check "status: the waiting rescue" sh -c 'grep -qx rescue_time=1700000000 "$1" && grep -qx rescue_level=1 "$1" && grep -qx rescue_reason=example "$1" && grep -qx rescue_items=2 "$1"' sh "$R/out"
+check "status: log size of both log files" grep -qx "log_size=$(cat "$DATA/bp.log.old" "$DATA/bp.log" | wc -c)" "$R/out"
+run bp.sh rescue-list
+check "rescue-list: the waiting items as recorded" cmp -s "$R/out" "$DATA/state/rescue.list"
+run bp.sh log
+check "log: the older file first, then the current one" sh -c '[ "$(cat "$1")" = "$(printf "example older line\nexample newer line")" ]' sh "$R/out"
+run bp.sh restore
+run bp.sh status
+check "status without a rescue: only rescue_items=0 of the rescue lines, not gave up" sh -c '[ "$(grep "^rescue_" "$1")" = rescue_items=0 ] && grep -qx gaveup=0 "$1"' sh "$R/out"
+run bp.sh rescue-list
+rc=$?
+check "rescue-list without a rescue: prints nothing" [ ! -s "$R/out" ]
+check "rescue-list without a rescue: exits 0" [ "$rc" = 0 ]
+rm -f "$DATA/bp.log.old"
+run bp.sh log
+rc=$?
+check "log before a rotation (no bp.log.old): the log, exits 0" sh -c '[ "$1" = 0 ] && [ -s "$2" ] && cmp -s "$2" "$3"' sh "$rc" "$R/out" "$DATA/bp.log"
+
+# every state bp.sh modules and scripts print (column 4, the WebUI badge) and the Never disable flag
+# (column 5): learning before a trusted setup, then self, trusted, changed, new, pending, removing,
+# disabled by hand and by a rescue; scripts trusted, changed, new, not executable and rescued
+setup cli-states
+add_mod example_kept
+add_mod example_hand
+add_script example.sh
+run bp.sh modules
+check "modules without a trusted setup: learning" hasx "$R/out" "example_kept	Example example_kept	v1	learning	0"
+run bp.sh scripts
+check "scripts without a trusted setup: learning" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	learning	0"
+add_mod example_pend
+add_mod example_upd
+add_mod example_rm
+add_mod example_resc
+add_mod example_chg
+add_script example_chg.sh
+add_script example_off.sh
+add_script example_resc.sh
+add_script example_keep.sh
+trust
+echo example_kept >> "$DATA/allowed-modules.txt"
+echo example_keep.sh >> "$DATA/allowed-scripts.txt"
+add_mod example_new
+add_mod example_chg v2
+mkdir -p "$ADB/modules_update/example_pend"
+touch "$ADB/modules/example_upd/update" "$ADB/modules/example_rm/remove" \
+  "$ADB/modules/example_hand/disable" "$ADB/modules/example_resc/disable"
+echo "# changed" >> "$ADB/service.d/example_chg.sh"
+add_script example_new.sh
+chmod 644 "$ADB/service.d/example_off.sh" "$ADB/service.d/example_resc.sh"
+printf 'module:example_resc\nscript:%s\n' "$ADB/service.d/example_resc.sh" > "$DATA/state/rescue.list"
+run bp.sh modules
+check "modules: this module is self" grep -q "^bootloop-protector	Bootloop Protector	[^	]*	self	0$" "$R/out"
+check "modules: trusted module with Never disable" hasx "$R/out" "example_kept	Example example_kept	v1	trusted	1"
+check "modules: in modules_update is pending" hasx "$R/out" "example_pend	Example example_pend	v1	pending	0"
+check "modules: with an update file is pending" hasx "$R/out" "example_upd	Example example_upd	v1	pending	0"
+check "modules: marked for removal is removing" hasx "$R/out" "example_rm	Example example_rm	v1	removing	0"
+check "modules: switched off by hand is disabled" hasx "$R/out" "example_hand	Example example_hand	v1	disabled	0"
+check "modules: switched off by a rescue is rescued" hasx "$R/out" "example_resc	Example example_resc	v1	rescued	0"
+check "modules: updated is changed, added is new" sh -c 'grep -qx "example_chg	Example example_chg	v2	changed	0" "$1" && grep -qx "example_new	Example example_new	v1	new	0" "$1"' sh "$R/out"
+check "modules: one line per module folder" [ "$(grep -c . "$R/out")" = 9 ]
+run bp.sh scripts
+check "scripts: trusted script with Never disable" hasx "$R/out" "service.d	example_keep.sh	$ADB/service.d/example_keep.sh	trusted	1"
+check "scripts: unchanged is trusted" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	trusted	0"
+check "scripts: changed is changed" hasx "$R/out" "service.d	example_chg.sh	$ADB/service.d/example_chg.sh	changed	0"
+check "scripts: added is new" hasx "$R/out" "service.d	example_new.sh	$ADB/service.d/example_new.sh	new	0"
+check "scripts: not executable is off" hasx "$R/out" "service.d	example_off.sh	$ADB/service.d/example_off.sh	off	0"
+check "scripts: switched off by a rescue is rescued" hasx "$R/out" "service.d	example_resc.sh	$ADB/service.d/example_resc.sh	rescued	0"
+
+# ---------- fallback and refusal branches ----------
+
+setup pfd-gaveup-watch
+add_mod example_mod
+touch "$DATA/state/gaveup"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "post-fs-data after giving up: only watching" has "$DATA/bp.log" "Gave up earlier - only watching"
+check "post-fs-data after giving up: boot still counted" [ "$(state attempts)" = 4 ]
+check "post-fs-data after giving up: no rescue" not disabled example_mod
+check "post-fs-data after giving up: no reboot" not rebooted
+
+setup pfd-level1-unchanged
+add_mod example_a
+trust
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "level 1 with nothing changed: goes to level 2" has "$DATA/bp.log" "Nothing changed since the trusted setup - going to level 2"
+check "level 1 with nothing changed: level 2 recorded" [ "$(state level)" = 2 ]
+check "level 1 with nothing changed: level 2 disables the module" disabled example_a
+check "level 1 with nothing changed: reboots" rebooted
+
+setup pfd-level1-all-kept
+add_mod example_a
+trust
+add_mod example_new
+echo example_new >> "$DATA/allowed-modules.txt"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "level 1 with every suspect kept: goes to level 2" has "$DATA/bp.log" "Level 1 found nothing it may disable - going to level 2"
+check "level 1 with every suspect kept: level 2 recorded" [ "$(state level)" = 2 ]
+check "level 1 with every suspect kept: never-disable module kept" not disabled example_new
+check "level 1 with every suspect kept: level 2 disables the trusted module" disabled example_a
+check "level 1 with every suspect kept: reboots" rebooted
+
+setup svc-timeout-gaveup
+conf BOOT_TIMEOUT 60
+touch "$DATA/state/gaveup"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service: stuck boot after giving up is logged" has "$DATA/bp.log" "Boot did not complete in 60s"
+check "service: stuck boot after giving up says so" has "$DATA/bp.log" "Gave up earlier - not rebooting"
+check "service: stuck boot after giving up: no reboot" not rebooted
+
+setup svc-sysui-crash-loop
+add_mod example_mod
+conf SYSTEMUI_MONITOR 1
+echo 1 > "$R/boot_completed"
+# SystemUI comes back with a new pid at every poll (pids above any pid_max)
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = com.android.systemui ] || exit 1
+n=$(( $(cat "$STUB_R/sysui.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/sysui.n"
+echo $((99999990 + n))
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service: SystemUI restarts are logged" has "$DATA/bp.log" "SystemUI restarted (2 in the last 60s)"
+check "service: SystemUI crash loop is a failure" has "$DATA/bp.log" "FAILURE: SystemUI crash loop (3 restarts in 60s)"
+check "service: SystemUI crash loop rescue disables the module" disabled example_mod
+check "service: SystemUI crash loop reboots" rebooted
+
+setup cli-unknown
+run bp.sh example-command
+rc=$?
+check "bp.sh unknown command: exits 1" [ "$rc" = 1 ]
+check "bp.sh unknown command: lists the commands" has "$R/out" "Commands: status"
+
+setup cli-script-list-write-fails
+printf 'keep.sh\nexample.sh\n' >> "$DATA/allowed-scripts.txt"
+cp "$DATA/allowed-scripts.txt" "$R/list.before"
+run_nofsz bp.sh allow-script example.sh 0
+check "allow-script, list copy cannot be written: list unchanged" cmp -s "$R/list.before" "$DATA/allowed-scripts.txt"
+check "allow-script, list copy cannot be written: no temp copy left" [ ! -e "$DATA/allowed-scripts.txt.tmp" ]
+check "allow-script, list copy cannot be written: failure reported" sh -c 'grep -qx "Could not write allowed-scripts.txt" "$1" && grep -qx "exit 1" "$1"' sh "$R/out"
+
+setup action-restore
+add_mod example_mod
+add_mod example_off
+touch "$ADB/modules/example_mod/disable" "$ADB/modules/example_off/disable"
+add_script example.sh
+chmod 644 "$ADB/service.d/example.sh"
+printf 'module:example_mod\nscript:%s\n' "$ADB/service.d/example.sh" > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=2\nreason=example\ncount=2\n' > "$DATA/state/last-rescue"
+touch "$DATA/state/gaveup"
+run action.sh
+check "action: module disabled by the rescue enabled again" not disabled example_mod
+check "action: script disabled by the rescue executable again" executable example.sh
+check "action: module disabled by hand stays disabled" disabled example_off
+check "action: rescue closed" sh -c '[ ! -e "$1/rescue.list" ] && [ ! -e "$1/last-rescue" ] && [ ! -e "$1/gaveup" ]' sh "$DATA/state"
+check "action: reports what it re-enabled" hasx "$R/out" "Re-enabled 2 item(s). Reboot to apply."
+check "action: module card armed again" has "$MOD/module.prop" "description=🛡️ Armed"
+run action.sh
+check "action without a rescue: nothing to restore" hasx "$R/out" "Nothing to restore - no rescue happened."
+check "action without a rescue: module disabled by hand stays disabled" disabled example_off
+
+# Action without a rescue: the status lines and the last 8 log lines
+setup action-status
+for i in 1 2 3 4 5 6 7 8 9 10; do echo "example log line $i"; done > "$DATA/bp.log"
+run action.sh
+check "action without a rescue, learning: armed, learning with the trust time, monitor off" sh -c 'grep -qx "Status : armed" "$1" && grep -qx "Setup  : learning (trusted after 10 min without problems)" "$1" && grep -qx "SystemUI monitor : off" "$1"' sh "$R/out"
+check "action without a rescue: the last 8 log lines, indented" sh -c '[ "$(sed -n "/^Last log lines:$/,\$p" "$1" | tail -n +2)" = "$(sed -n "3,10s/^/  /p" "$2")" ]' sh "$R/out" "$DATA/bp.log"
+touch "$DATA/state/gaveup" "$DATA/state/baseline"
+conf SYSTEMUI_MONITOR 1
+conf TRUST_MINUTES 30
+run action.sh
+check "action without a rescue, gave up: says so, trusted, monitor on" sh -c 'grep -qx "Status : gave up - the problem is not caused by modules" "$1" && grep -qx "Setup  : trusted" "$1" && grep -qx "SystemUI monitor : on" "$1" && grep -qx "Nothing to restore - no rescue happened." "$1"' sh "$R/out"
+check "action without a rescue, gave up: nothing changed, still gave up" [ -f "$DATA/state/gaveup" ]
+
+setup cli-dismiss
+add_mod example_mod
+touch "$ADB/modules/example_mod/disable"
+echo module:example_mod > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=1\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+run bp.sh dismiss
+check "dismiss: rescue closed" sh -c '[ ! -e "$1/rescue.list" ] && [ ! -e "$1/last-rescue" ]' sh "$DATA/state"
+check "dismiss: rescued module stays disabled" disabled example_mod
+check "dismiss: says so" hasx "$R/out" "Rescue closed. The items stay disabled."
+
+setup cli-disable-all
+add_mod example_mod
+add_script example.sh
+run bp.sh disable-all
+check "disable-all: module disabled" disabled example_mod
+check "disable-all: script switched off" not executable example.sh
+check "disable-all: reports the count" hasx "$R/out" "Disabled 2 item(s). Reboot to apply."
+check "disable-all: module card asks for the restore" has "$MOD/module.prop" "2 item(s) disabled (level 2). Tap Action to restore them."
+check "disable-all: no reboot" not rebooted
+run bp.sh clear-log
+check "clear-log: log holds only the clear line" sh -c '[ "$(grep -c . "$1")" = 1 ] && grep -q "Log cleared" "$1"' sh "$DATA/bp.log"
+run bp.sh save-log
+rc=$?
+check "save-log without a Download folder: exits 1 and says why" sh -c '[ "$1" = 1 ] && grep -qx "Download folder not found" "$2"' sh "$rc" "$R/out"
+
+# save-log: the log with a short report, to the first Download folder there is
+setup save-log
+add_mod example_mod
+mkdir -p "$ADB/modules/example_nover" "$ADB/ksu" "$R/sdcard/Download" "$R/storage/emulated/0/Download"
+printf 'id=example_nover\nname=Example\nversionCode=1\n' > "$ADB/modules/example_nover/module.prop"
+echo example_mod >> "$DATA/allowed-modules.txt"
+add_script example.sh
+echo "module:example_mod" > "$DATA/state/rescue.list"
+printf 'time=1700000000\nlevel=2\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+echo "example old line" > "$DATA/bp.log.old"
+echo "example new line" > "$DATA/bp.log"
+run bp.sh save-log
+check "save-log: says the file name" grep -qx "Saved to Download/bootloop-protector-[0-9]\{8\}-[0-9]\{6\}\.log" "$R/out"
+f="$R/sdcard/Download/$(sed 's#^Saved to Download/##' "$R/out")"
+check "save-log: saved to the first Download folder, readable by all" sh -c '[ -f "$1" ] && [ "$(stat -c %a "$1")" = 644 ] && [ -z "$(ls -A "$2")" ]' sh "$f" "$R/storage/emulated/0/Download"
+check "save-log: the report has every section, in order" sh -c '[ "$(grep "^== " "$1")" = "== settings ==
+== state ==
+== modules (id, version, state, never disable) ==
+== scripts (folder, name, state) ==
+== log ==" ]' sh "$f"
+check "save-log: the header names the version and the root manager" sh -c 'head -n 1 "$1" | grep -q "^Bootloop Protector $2 - saved " && grep -q "^Kernel : " "$1" && grep -qx "Root   : KernelSU/SukiSU" "$1"' sh "$f" "$(sed -n 's/^version=//p' "$REPO/module.prop")"
+check "save-log: settings and state" sh -c 'grep -qx "MAX_ATTEMPTS=3" "$1" && grep -qx "attempts=0 level=0 trusted=no gaveup=no" "$1" && grep -qx "last rescue: time=1700000000 level=2 reason=example count=1 " "$1"' sh "$f"
+check "save-log: what waits for Restore" sh -c 'grep -A1 -x "waiting for Restore:" "$1" | grep -qx "  module:example_mod"' sh "$f"
+check "save-log: modules with Never disable, an empty version shown as -" sh -c 'grep -q "^  example_mod  v1  .*  never-disable$" "$1" && grep -q "^  example_nover  -  " "$1"' sh "$f"
+check "save-log: scripts" grep -q "^  service.d/example.sh  " "$f"
+check "save-log: the log ends the report, older part first" sh -c '[ "$(tail -n 2 "$1")" = "example old line
+example new line" ]' sh "$f"
+setup save-log-storage
+mkdir -p "$R/storage/emulated/0/Download"
+run bp.sh save-log
+check "save-log without /sdcard: saved to /storage/emulated/0/Download" sh -c 'ls "$1" | grep -q "^bootloop-protector-.*\.log$"' sh "$R/storage/emulated/0/Download"
+# nothing could be written to the Download folder (a full storage): the empty file is removed, exit 1
+setup save-log-write-fails
+mkdir -p "$R/sdcard/Download"
+run_nofsz bp.sh save-log
+check "save-log, nothing written: says so, exit 1, no empty file left" sh -c 'grep -qx "Could not write to $2" "$1" && grep -qx "exit 1" "$1" && ! grep -q "^Saved" "$1" && [ -z "$(ls -A "$2")" ]' sh "$R/out" "$R/sdcard/Download"
+
+# the module card shows what waits for Restore (rescue.list, like bp.sh status rescue_items and the
+# WebUI), by name when it is one item; a level 2 rescue after a level 1 one adds to what waits
+setup card-waiting
+add_mod example_a
+trust
+add_mod example_b
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "card after a level 1 rescue of one module: names it" has "$MOD/module.prop" ": example_b disabled (level 1). Tap Action to restore it."
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+run bp.sh status
+check "card after level 1 and then level 2: every item that waits, as the WebUI shows" sh -c 'grep -q ": 2 item(s) disabled (level 2). Tap Action to restore them." "$1" && grep -qx rescue_items=2 "$2"' sh "$MOD/module.prop" "$R/out"
+setup card-script
+add_script example.sh
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "card after a rescue of one script: names the script" has "$MOD/module.prop" ": example.sh (script) disabled (level 2). Tap Action to restore it."
+
+# restore-item: one item of the waiting rescue at a time; only an item on the list is touched,
+# the rescue stays open (and trust-now refused) until nothing waits
+setup cli-restore-item
+add_mod example_a
+add_mod example_b
+add_mod example_off
+add_script example.sh
+trust
+touch "$ADB/modules/example_off/disable"
+run bp.sh disable-all
+run bp.sh restore-item module:example_a
+check "restore-item: says what it switched on" hasx "$R/out" "Re-enabled example_a. Reboot to apply."
+check "restore-item: that module is on, the others stay off" sh -c '[ ! -e "$1/example_a/disable" ] && [ -e "$1/example_b/disable" ] && [ -e "$1/example_off/disable" ]' sh "$ADB/modules"
+check "restore-item: only that line leaves the list, the rescue stays open" sh -c '! grep -qx module:example_a "$1/rescue.list" && grep -qx module:example_b "$1/rescue.list" && grep -qx "script:$2" "$1/rescue.list" && [ -f "$1/last-rescue" ]' sh "$DATA/state" "$ADB/service.d/example.sh"
+check "restore-item: the card shows what still waits" has "$MOD/module.prop" ": 2 item(s) disabled (level 2). Tap Action to restore them."
+check "restore-item: logged" has "$DATA/bp.log" "restored module example_a"
+run bp.sh trust-now
+check "restore-item, items still wait: trust-now refused" [ $? = 1 ]
+run bp.sh restore-item module:example_a
+rc=$?
+check "restore-item of an item not waiting: refused with exit 1" sh -c '[ "$1" = 1 ] && grep -qx "Not waiting for Restore: example_a" "$2"' sh "$rc" "$R/out"
+run bp.sh restore-item module:example_off
+rc=$?
+check "restore-item of a module switched off by hand: refused, stays off" sh -c '[ "$1" = 1 ] && [ -e "$2/disable" ]' sh "$rc" "$ADB/modules/example_off"
+run bp.sh restore-item example_b
+check "restore-item without module: or script: refused" sh -c '[ "$1" = 1 ] && grep -qx "Bad item" "$2"' sh "$?" "$R/out"
+cp "$DATA/state/rescue.list" "$R/list.before"
+run bp.sh restore-item "module:example_b
+module:example_off"
+check "restore-item with a line break refused, list unchanged" sh -c '[ "$1" = 1 ] && grep -qx "Bad item" "$2" && cmp -s "$3" "$4"' sh "$?" "$R/out" "$R/list.before" "$DATA/state/rescue.list"
+touch "$R/chmod.fail"
+run bp.sh restore-item "script:$ADB/service.d/example.sh"
+rc=$?
+rm -f "$R/chmod.fail"
+check "restore-item, script cannot be switched on: exit 1, says so, stays listed and off" sh -c '[ "$1" = 1 ] && grep -qx "Could not switch on example.sh" "$2" && cmp -s "$3" "$4" && [ ! -x "$5" ]' sh "$rc" "$R/out" "$R/list.before" "$DATA/state/rescue.list" "$ADB/service.d/example.sh"
+run_nofsz bp.sh restore-item module:example_b
+check "restore-item, list cannot be written: exit 1, says so, list unchanged, no temp copy" sh -c 'grep -qx "Could not write rescue.list" "$1" && grep -qx "exit 1" "$1" && cmp -s "$2" "$3" && [ ! -e "$3.tmp" ]' sh "$R/out" "$R/list.before" "$DATA/state/rescue.list"
+run bp.sh restore-item module:example_b
+check "restore-item of a module that is on already (switched on before the list write failed): taken off the list" sh -c 'grep -qx "example_b is on already; taken off the rescue." "$1" && ! grep -qx module:example_b "$2"' sh "$R/out" "$DATA/state/rescue.list"
+check "restore-item, one item left: the card names it" has "$MOD/module.prop" ": example.sh (script) disabled (level 2). Tap Action to restore it."
+run bp.sh restore-item "script:$ADB/service.d/example.sh"
+check "restore-item of the last item: switched on, rescue closed" sh -c 'grep -qx "Re-enabled example.sh. Reboot to apply. Nothing else waits: the rescue is closed." "$1" && [ -x "$2" ]' sh "$R/out" "$ADB/service.d/example.sh"
+check "restore-item of the last item: nothing waits, counters reset" sh -c '[ ! -e "$1/rescue.list" ] && [ ! -e "$1/last-rescue" ] && [ ! -e "$1/gaveup" ] && [ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 0 ]' sh "$DATA/state"
+check "restore-item of the last item: card armed, module switched off by hand stays off" sh -c 'grep -q "description=🛡️ Armed" "$1" && [ -e "$2/disable" ]' sh "$MOD/module.prop" "$ADB/modules/example_off"
+
+# restore-item before the good boot was counted (level 2 used, gave up): the item switched on
+# loops the phone, and the next boot loop rescues it again next to what still waits
+setup cli-restore-item-boot
+add_mod example_a
+add_mod example_b
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+touch "$DATA/state/gaveup"
+run bp.sh restore-item module:example_a
+check "restore-item: counted fresh like Restore" sh -c '[ ! -e "$1/gaveup" ] && [ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 0 ]' sh "$DATA/state"
+: > "$R/calls"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "restore-item, then a boot loop: the item is rescued again and reboots" sh -c '[ -e "$1/example_a/disable" ] && [ -e "$1/example_b/disable" ] && grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB/modules" "$R/calls"
+check "restore-item, then a boot loop: both items wait for Restore" sh -c 'grep -qx module:example_a "$1" && grep -qx module:example_b "$1"' sh "$DATA/state/rescue.list"
+
+# hidden scripts, also a name that starts with two dots, are listed, trusted and switched off like the others
+setup cli-hidden-scripts
+add_script .example.sh
+add_script ..example.sh
+run bp.sh scripts
+check "hidden scripts: both listed" sh -c 'grep -q "	.example.sh	" "$1" && grep -q "	..example.sh	" "$1"' sh "$R/out"
+trust
+check "hidden scripts: both in the trusted setup" sh -c 'grep -q "^script:$2/.example.sh " "$1" && grep -q "^script:$2/..example.sh " "$1"' sh "$DATA/state/baseline" "$ADB/service.d"
+run bp.sh disable-all
+check "hidden scripts: disable-all switches both off" sh -c '! [ -x "$1/.example.sh" ] && ! [ -x "$1/..example.sh" ]' sh "$ADB/service.d"
+run bp.sh restore
+check "hidden scripts: restore switches both on" sh -c '[ -x "$1/.example.sh" ] && [ -x "$1/..example.sh" ]' sh "$ADB/service.d"
+
+# a rescue that switched nothing off leaves no rescue waiting: the module card agrees with Action and the WebUI
+setup cli-disable-all-nothing
+run bp.sh disable-all
+check "disable-all with nothing to switch off: reports 0 items" hasx "$R/out" "Disabled 0 item(s). Reboot to apply."
+check "disable-all with nothing to switch off: module card asks for no restore" not has "$MOD/module.prop" "Rescued"
+check "disable-all with nothing to switch off: module card armed" has "$MOD/module.prop" "description=🛡️ Armed"
+run action.sh
+check "disable-all with nothing to switch off: Action has nothing to restore" hasx "$R/out" "Nothing to restore - no rescue happened."
+
+setup gaveup-nothing-good-boot
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "boot loop with nothing to switch off: gives up" [ -f "$DATA/state/gaveup" ]
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
+check "good boot after giving up with nothing switched off: logged" has "$DATA/bp.log" "Good boot"
+check "good boot after giving up with nothing switched off: module card armed" has "$MOD/module.prop" "description=🛡️ Armed"
+
+# a boot that started with a rescue waiting for Restore is not trusted, also when the rescue is
+# closed during it. restore_case NAME TRIGGER SCRIPT VERSION [ARG]: example_mod (trusted at v1, now
+# VERSION) was switched off by a rescue; SCRIPT ARG runs once TRIGGER is in the log
+restore_case() {
+  setup "$1"
+  add_mod example_mod
+  add_mod example_other
+  trust
+  add_mod example_mod "$4"
+  touch "$ADB/modules/example_mod/disable"
+  echo module:example_mod > "$DATA/state/rescue.list"
+  printf 'time=1700000000\nlevel=1\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+  conf TRUST_MINUTES 1
+  echo 1 > "$R/boot_completed"
+  cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/closed" ] && grep -q "$2" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/closed"
+  $SH "$REPO/$3" $5 > "\$STUB_R/closed.out" 2>&1
+fi
+exit 1
+EOF
+  chmod 755 "$R/pidof"
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+}
+restore_case svc-restore-before-trust "Good boot" action.sh v1
+check "restore after the good boot: the Action button restored the module" hasx "$R/closed.out" "Re-enabled 1 item(s). Reboot to apply."
+check "restore after the good boot: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+run bp.sh modules
+check "restore after the good boot: restored module stays trusted" hasx "$R/out" "example_mod	Example example_mod	v1	trusted	0"
+restore_case svc-restore-before-good-boot "Boot completed" action.sh v2
+check "restore before the good boot: the Action button restored the module" hasx "$R/closed.out" "Re-enabled 1 item(s). Reboot to apply."
+check "restore before the good boot: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+run bp.sh modules
+check "restore before the good boot: the updated module that did not run stays UPDATED" hasx "$R/out" "example_mod	Example example_mod	v2	changed	0"
+restore_case svc-dismiss-before-trust "Good boot" bp.sh v1 dismiss
+check "rescue closed during the boot: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+check "rescue closed during the boot: rescued module stays disabled" disabled example_mod
+
+# Disable all before the good boot, Restore after it: this boot's snapshot lacks modules that ran
+setup svc-disable-all-restore
+add_mod example_mod
+add_mod example_other
+trust
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+L="\$STUB_R/data/adb/bootloop-protector/bp.log"
+if [ ! -e "\$STUB_R/disabled" ] && grep -q "Boot completed" "\$L"; then
+  touch "\$STUB_R/disabled"; $SH "$REPO/bp.sh" disable-all > /dev/null 2>&1
+elif [ ! -e "\$STUB_R/restored" ] && grep -q "Good boot" "\$L"; then
+  touch "\$STUB_R/restored"; $SH "$REPO/action.sh" > "\$STUB_R/closed.out" 2>&1
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "disable-all before the good boot, restore after it: restored" hasx "$R/closed.out" "Re-enabled 2 item(s). Reboot to apply."
+check "disable-all before the good boot, restore after it: this boot's setup is not trusted" sh -c '! grep -q "Setup trusted after" "$1" && grep -q "Not trusting this setup - it ran with a rescue waiting for Restore" "$1"' sh "$DATA/bp.log"
+run bp.sh modules
+check "disable-all before the good boot, restore after it: modules stay trusted" sh -c 'grep -q "^example_mod	.*	trusted	0$" "$1" && grep -q "^example_other	.*	trusted	0$" "$1"' sh "$R/out"
+
+setup svc-disable-all-restore-after
+add_mod example_mod
+trust
+add_mod example_new
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/restored" ] && grep -q "Good boot" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/restored"; $SH "$REPO/bp.sh" disable-all > /dev/null 2>&1; $SH "$REPO/action.sh" > /dev/null 2>&1
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "disable-all and restore after the good boot: the setup that ran is trusted" has "$DATA/bp.log" "Setup trusted after 1 min without problems"
+check "disable-all and restore after the good boot: the new module is trusted" has "$DATA/state/baseline" "module:example_new "
+
+# a module and a script switched on after the boot completed, before the good boot, did not run
+# in this boot: they are not trusted, and a boot loop after it is a level 1 rescue of them
+setup svc-enabled-in-window
+add_mod example_mod
+trust
+add_mod example_new
+touch "$ADB/modules/example_new/disable"
+add_script example.sh
+chmod 644 "$ADB/service.d/example.sh"
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/enabled" ] && grep -q "Boot completed" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/enabled"; rm -f "\$STUB_R/data/adb/modules/example_new/disable"; chmod 755 "\$STUB_R/data/adb/service.d/example.sh"
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "switched on in the stability window: the setup that ran is trusted" sh -c 'grep -q "Setup trusted after 1 min without problems" "$1" && grep -q "^module:example_mod " "$2"' sh "$DATA/bp.log" "$DATA/state/baseline"
+check "switched on in the stability window: module and script not in the trusted setup" sh -c '! grep -q "^module:example_new \|^script:" "$1"' sh "$DATA/state/baseline"
+run bp.sh modules
+check "switched on in the stability window: module shows as new" hasx "$R/out" "example_new	Example example_new	v1	new	0"
+run bp.sh scripts
+check "switched on in the stability window: script shows as new" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	new	0"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "switched on in the stability window: a boot loop after it is a level 1 rescue of them" sh -c 'grep -q "RESCUE level 1" "$1" && [ -f "$2/modules/example_new/disable" ] && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
+
+# a script changed after service.sh started did not run with that content: neither trust-now nor the
+# automatic trust takes its new checksum, and a boot loop after it is a level 1 rescue of that script
+setup cli-trust-now-changed-script
+add_mod example_mod
+add_script example.sh
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
+printf '#!/system/bin/sh\necho example-changed\n' > "$ADB/service.d/example.sh"
+run bp.sh trust-now
+check "trust-now, script changed since the boot: not trusted with its new content" sh -c 'grep -q "^module:example_mod " "$1" && ! grep -q "^script:" "$1" && grep -qx "Current setup is now trusted, except 1 item(s) switched on or changed since the boot: they did not run yet and stay new." "$2"' sh "$DATA/state/baseline" "$R/out"
+run bp.sh scripts
+check "trust-now, script changed since the boot: shows as new" hasx "$R/out" "service.d	example.sh	$ADB/service.d/example.sh	new	0"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "trust-now, script changed since the boot: a boot loop after it is a level 1 rescue of that script only" sh -c 'grep -q "RESCUE level 1" "$1" && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
+
+setup svc-script-changed-in-window
+add_mod example_mod
+add_script example.sh
+trust
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+if [ ! -e "\$STUB_R/changed" ] && grep -q "Boot completed" "\$STUB_R/data/adb/bootloop-protector/bp.log"; then
+  touch "\$STUB_R/changed"; printf '#!/system/bin/sh\\necho example-changed\\n' > "\$STUB_R/data/adb/service.d/example.sh"
+fi
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "script changed in the stability window: the setup that ran is trusted, without that script" sh -c 'grep -q "Setup trusted after 1 min without problems" "$1" && grep -q "^module:example_mod " "$2" && ! grep -q "^script:" "$2"' sh "$DATA/bp.log" "$DATA/state/baseline"
+echo 3 > "$DATA/state/attempts"
+run post-fs-data.sh
+check "script changed in the stability window: a boot loop after it is a level 1 rescue of that script only" sh -c 'grep -q "RESCUE level 1" "$1" && [ ! -x "$2/service.d/example.sh" ] && [ ! -f "$2/modules/example_mod/disable" ]' sh "$DATA/bp.log" "$ADB"
+
+# a script that ran is trusted with its content at the trust point, and after a change it is trusted
+# with the new content by the next boot that ran it
+setup svc-script-trusted
+add_mod example_mod
+add_script example.sh
+conf TRUST_MINUTES 1
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "service: a script that ran is trusted with its checksum" grep -qx "script:$ADB/service.d/example.sh $(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)" "$DATA/state/baseline"
+printf '#!/system/bin/sh\necho example-changed\n' > "$ADB/service.d/example.sh"
+rm -f "$R/shutdown.n"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
+check "service: a changed script is trusted with its new checksum by the next boot that ran it" grep -qx "script:$ADB/service.d/example.sh $(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)" "$DATA/state/baseline"
+
+# Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out;
+# cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
+REAL_CUT=$(command -v cut)
+REAL_SLEEP=$(command -v sleep)
+cat > "$W/bin/getevent" <<'EOF'
+#!/bin/sh
+touch "$STUB_R/getevent.ran"
+cat "$STUB_R/getevent.out" 2>/dev/null
+EOF
+cat > "$W/bin/cut" <<EOF
+#!/bin/sh
+if [ -f "\$STUB_R/zygote.ppid" ] && [ "\$2" = -f4 ]; then
+  case "\$3" in /proc/9999999*/stat) cat "\$STUB_R/zygote.ppid"; exit 0 ;; esac
+fi
+exec "$REAL_CUT" "\$@"
+EOF
+chmod 755 "$W/bin/getevent" "$W/bin/cut"
+
+setup svc-volkey
+add_mod example_mod
+conf VOLKEY_RESCUE 1
+for i in 1 2 3; do
+  printf '%s\n' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         DOWN' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         UP'
+done > "$R/getevent.out"
+# the first poll of the boot loop waits here (at most 10 s) until the key watcher has seen the presses
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+[ -e "\$STUB_R/waited" ] && exit 1
+touch "\$STUB_R/waited"
+i=0
+while [ ! -e "\$STUB_R/data/adb/bootloop-protector/state/volkey" ] && [ "\$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=\$((i + 1)); done
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "Volume Up x3 during the boot: logged" has "$DATA/bp.log" "Volume Up pressed 3 times - rescue asked by hand"
+check "Volume Up x3 during the boot: rescue by hand" has "$DATA/bp.log" "RESCUE level 2 - reason: volume keys (by hand)"
+check "Volume Up x3 during the boot: module disabled" disabled example_mod
+check "Volume Up x3 during the boot: level recorded, attempts reset" sh -c '[ "$(cat "$1/level")" = 2 ] && [ "$(cat "$1/attempts")" = 0 ]' sh "$DATA/state"
+check "Volume Up x3 during the boot: reboots" rebooted
+
+setup svc-volkey-off
+add_mod example_mod
+printf '%s\n' 'KEY_VOLUMEUP DOWN' 'KEY_VOLUMEUP DOWN' 'KEY_VOLUMEUP DOWN' > "$R/getevent.out"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=8 run service.sh
+check "Volume Up rescue switched off: no key watcher" [ ! -e "$R/getevent.ran" ]
+check "Volume Up rescue switched off: good boot, no rescue" sh -c 'grep -q "Good boot" "$1" && ! grep -q RESCUE "$1"' sh "$DATA/bp.log"
+
+setup svc-zygote-loop
+add_mod example_mod
+echo 1 > "$R/zygote.ppid"
+# zygote comes back with a new pid at every poll during the boot
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = zygote64 ] || exit 1
+n=$(( $(cat "$STUB_R/zygote.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/zygote.n"
+echo $((99999990 + n))
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "zygote restart during the boot: logged" has "$DATA/bp.log" "Zygote restarted (1): 99999991 -> 99999992"
+check "zygote crash loop during the boot: failure" has "$DATA/bp.log" "FAILURE: zygote crash loop (4 restarts)"
+check "zygote crash loop during the boot: module disabled" disabled example_mod
+check "zygote crash loop during the boot: reboots" rebooted
+
+setup svc-zygote-child
+add_mod example_mod
+echo 500 > "$R/zygote.ppid"
+cp "$W/svc-zygote-loop/pidof" "$R/pidof"
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=10 run service.sh
+check "zygote process not started by init: polled" [ "$(cat "$R/zygote.n" 2>/dev/null || echo 0)" -gt 4 ]
+check "zygote process not started by init: no restart counted" not has "$DATA/bp.log" "Zygote restarted"
+check "zygote process not started by init: no rescue, no reboot" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB" "$R/calls"
+
+setup svc-soft-reboots
+add_mod example_mod
+echo 1 > "$R/boot_completed"
+echo 1 > "$R/zygote.ppid"
+# zygote keeps its pid through the boot, then gets a new one at every poll after the good boot
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = zygote64 ] || exit 1
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { echo 99999990; exit 0; }
+n=$(( $(cat "$STUB_R/zygote.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/zygote.n"
+echo $((99999990 + n))
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=14 run service.sh
+check "soft reboot after the boot: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
+check "soft reboot loop: failure" has "$DATA/bp.log" "FAILURE: soft reboot loop (4 zygote restarts in 5 min)"
+check "soft reboot loop: module disabled" disabled example_mod
+check "soft reboot loop: reboots" rebooted
+
+setup svc-soft-reboot-once
+add_mod example_mod
+echo 1 > "$R/boot_completed"
+echo 1 > "$R/zygote.ppid"
+# one new zygote pid after the good boot; the clock of that poll is kept in $R/soft.t
+cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+[ "$1" = zygote64 ] || exit 1
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { echo 99999990; exit 0; }
+[ -e "$STUB_R/soft.t" ] || cp "$STUB_R/clock" "$STUB_R/soft.t"
+echo 99999991
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=10 run service.sh
+check "one soft reboot: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
+check "one soft reboot: counted once" [ "$(grep -c "Soft reboot detected" "$DATA/bp.log")" = 1 ]
+check "one soft reboot: SystemUI gets 90 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/soft.t") + 90 ))" ]
+check "one soft reboot: no failure, no reboot" sh -c '! grep -q FAILURE "$1" && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls"
+
+setup cli-restart-systemui
+# SystemUI at a pid above any pid_max: the kill reaches no process
+printf '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\necho 99999999\n' > "$R/pidof"
+chmod 755 "$R/pidof"
+run bp.sh restart-systemui
+check "restart-systemui: says so" hasx "$R/out" "SystemUI restarted."
+check "restart-systemui: SystemUI ignored for the next 30 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/clock") + 30 ))" ]
+check "restart-systemui: logged" has "$DATA/bp.log" "SystemUI restart asked by hand"
+
+# ---------- customize.sh (install and update) ----------
+
+# run_install - the real customize.sh as the root manager sources it, with its installer functions
+# stubbed: ui_print prints, abort prints and exits 1, set_perm* are recorded in calls
+run_install() {
+  mkdir -p "$MOD/defaults"
+  cp "$REPO"/defaults/* "$MOD/defaults/"
+  cp "$REPO"/*.sh "$MOD/"
+  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" MODPATH="$MOD" timeout 60 $SH -c '
+    ui_print() { echo "$1"; }
+    abort() { echo "$1"; exit 1; }
+    set_perm() { echo "set_perm $*" >> "$STUB_R/calls"; }
+    set_perm_recursive() { echo "set_perm_recursive $*" >> "$STUB_R/calls"; }
+    . "$1"' sh "$REPO/customize.sh") > "$R/out" 2>&1
+}
+
+setup install-fresh
+rm -rf "$DATA"
+run_install
+check "install, fresh: completes" [ $? = 0 ]
+check "install, fresh: config and allow lists are the defaults" sh -c 'for f in config allowed-modules.txt allowed-scripts.txt; do cmp -s "$1/$f" "$2/$f" || exit 1; done; [ -d "$1/state" ]' sh "$DATA" "$REPO/defaults"
+check "install, fresh: says what it created" sh -c 'for f in config allowed-modules.txt allowed-scripts.txt; do grep -qxF -e "- Created $2/$f" "$1" || exit 1; done' sh "$R/out" "$DATA"
+check "install, fresh: no new setting, nothing removed" not grep -qe '^- New setting\|^- Removed' "$R/out"
+check "install: module and data permissions set" sh -c 'grep -qx "set_perm_recursive $2 0 0 0755 0644" "$1" && grep -qx "set_perm $2/bp.sh 0 0 0755" "$1" && grep -qx "set_perm_recursive $3 0 0 0700 0600" "$1"' sh "$R/calls" "$MOD" "$DATA"
+check "install, default config: trusted after 10 minutes" hasx "$R/out" "  It becomes trusted after 10 minutes without problems."
+
+setup install-update
+sed -i '/^VOLKEY_RESCUE=/d' "$DATA/config"
+conf BOOT_TIMEOUT 240
+conf TRUST_MINUTES 30
+echo example_mine >> "$DATA/allowed-modules.txt"
+cp "$DATA/allowed-modules.txt" "$R/allowed.before"
+run_install
+check "install, update: a value set before is kept" hasx "$DATA/config" "BOOT_TIMEOUT=240"
+check "install, update: a missing setting is added with its comment" sh -c '[ "$(tail -n 2 "$1")" = "$(grep -B1 "^VOLKEY_RESCUE=" "$2")" ] && grep -qx "VOLKEY_RESCUE=1" "$1"' sh "$DATA/config" "$REPO/defaults/config"
+check "install, update: names the new setting only" sh -c '[ "$(grep "^- New setting" "$1")" = "- New setting: VOLKEY_RESCUE" ]' sh "$R/out"
+check "install, update: allow list kept, not created again" sh -c 'cmp -s "$1" "$2" && ! grep -q "^- Created" "$3"' sh "$R/allowed.before" "$DATA/allowed-modules.txt" "$R/out"
+check "install, TRUST_MINUTES=30: trusted after 30 minutes" hasx "$R/out" "  It becomes trusted after 30 minutes without problems."
+for v in x 0 121; do
+  setup "install-trust-$v"
+  conf TRUST_MINUTES "$v"
+  run_install
+  check "install, TRUST_MINUTES=$v: the default 10 minutes" hasx "$R/out" "  It becomes trusted after 10 minutes without problems."
+done
+# the message reads the setting like the module (bp.sh conf): leading zeros dropped, 20 digits are
+# out of range (the default 10, no shell error), a value with a second = is no number (the default 10)
+for c in 010:10 0000000000005:5 000:10 99999999999999999999:10 5=3:10; do
+  v=${c%:*}
+  setup "install-trust-$v"
+  conf TRUST_MINUTES "$v"
+  run_install
+  cp "$R/out" "$R/install.out"
+  run bp.sh conf
+  check "install, TRUST_MINUTES=$v: says ${c#*:} minutes like bp.sh conf, no shell error" sh -c '[ "$(sed -n "/^- All data lives/,\$p" "$1")" = "$(printf "%s\n" "- All data lives in $4" "- After the next boot the module learns your setup." "  It becomes trusted after $3 minutes without problems." " ")" ] && grep -qx "TRUST_MINUTES=$3" "$2"' sh "$R/install.out" "$R/out" "${c#*:}" "$DATA"
+done
+
+# the old module (Yet Another Bootloop Protector): installed, it stops the install; removed, its
+# allow-list entries are taken over and everything it left behind is removed
+setup install-yabp-installed
+rm -rf "$DATA"
+mkdir -p "$ADB/modules/YetAnotherBootloopProtector"
+run_install
+check "install with the old module installed: exit 1, says why" sh -c '[ "$1" = 1 ] && grep -qx "! Yet Another Bootloop Protector is installed. Uninstall it first." "$2"' sh "$?" "$R/out"
+check "install with the old module installed: no data written" [ ! -e "$DATA" ]
+setup install-yabp
+mkdir -p "$ADB/modules/YetAnotherBootloopProtector" "$ADB/YABP" "$R/data/local/tmp"
+touch "$ADB/modules/YetAnotherBootloopProtector/remove"
+printf 'example_old\r\n# a comment\n  example_two  # why\n\nexample_mine\n' > "$ADB/YABP/allowed-modules.txt"
+printf 'example.sh\n' > "$ADB/YABP/allowed-scripts.txt"
+printf 'example_mine' >> "$DATA/allowed-modules.txt"
+touch "$ADB/service.d/.status.sh" "$ADB/systemui.monitor.disable" "$ADB/.tmp.lock" "$R/data/local/tmp/service.log"
+run_install
+check "install, old module marked for removal: completes" [ $? = 0 ]
+check "install, old allow lists: entries taken over once, each on a line of its own" sh -c '[ "$(grep -v "^#" "$1" | grep .)" = "example_mine
+example_old
+example_two" ] && grep -qx example.sh "$2"' sh "$DATA/allowed-modules.txt" "$DATA/allowed-scripts.txt"
+check "install, old allow lists: says what it kept" sh -c 'grep -qx -e "- Kept old allowed entry: example_old" "$1" && grep -qx -e "- Kept old allowed entry: example_two" "$1" && ! grep -q "entry: example_mine" "$1"' sh "$R/out"
+check "install, old module leftovers removed" sh -c 'for f in "$1/YABP" "$1/service.d/.status.sh" "$1/systemui.monitor.disable" "$1/.tmp.lock" "$2/data/local/tmp/service.log"; do [ ! -e "$f" ] || exit 1; done' sh "$ADB" "$R"
+check "install, old module leftovers: counted" hasx "$R/out" "- Removed 5 leftover(s) of Yet Another Bootloop Protector"
+
+# ---------- update-binary (recovery rescue and the installer entry) ----------
+
+# run_ub [VAR=VALUE...] - the real update-binary as recovery starts it (OUTFD 1, so ui_print lines
+# land in out), on the fake /data; mount is a stub that only records the call and fails
+# while a test keeps $STUB_R/mount.src, a mount with a mount point succeeds and fills the mount point with
+# that folder's modules; umount moves them back there (so a row sees what the rescue did) and empties it
+cat > "$W/bin/mount" <<'EOF'
+#!/bin/sh
+echo "mount $*" >> "$STUB_R/calls"
+if [ -d "$STUB_R/mount.src" ] && [ $# -gt 1 ]; then
+  for _m; do :; done
+  cp -R "$STUB_R/mount.src/." "$_m/" && exit 0
+fi
+exit 1
+EOF
+cat > "$W/bin/umount" <<'EOF'
+#!/bin/sh
+echo "umount $*" >> "$STUB_R/calls"
+[ -d "$STUB_R/mount.src" ] || exit 1
+rm -rf "$STUB_R/mount.src" && mkdir "$STUB_R/mount.src" && cp -R "$1/." "$STUB_R/mount.src/" && rm -rf "$1"/* "$1"/.[!.]*
+EOF
+chmod 755 "$W/bin/mount" "$W/bin/umount"
+run_ub() {
+  (cd "$R" && env PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" "$@" timeout 60 $SH "$REPO/META-INF/com/google/android/update-binary" 3 1 "$R/example.zip") > "$R/out" 2>&1
+}
+
+setup ub-recovery
+add_mod example_mod
+add_mod example_keep
+add_mod example_meta
+add_mod example_off
+ln -s ../modules/example_meta "$ADB/metamodule"
+touch "$ADB/modules/example_off/disable"
+echo example_keep >> "$DATA/allowed-modules.txt"
+add_script example.sh
+add_script keep.sh
+echo keep.sh >> "$DATA/allowed-scripts.txt"
+mkdir -p "$ADB/post-fs-data.d" "$ADB/ksu"
+printf '#!/system/bin/sh\n' > "$ADB/post-fs-data.d/.early.sh"
+chmod 755 "$ADB/post-fs-data.d/.early.sh"
+: > "$ADB/ksu/modules.img"
+echo module:example_prev > "$DATA/state/rescue.list"
+echo 2 > "$DATA/state/attempts"
+echo 1 > "$DATA/state/level"
+touch "$DATA/state/gaveup"
+run_ub
+check "recovery rescue: exits 0, says to reboot" sh -c '[ "$1" = 0 ] && grep -qx "ui_print - Done. Reboot the phone." "$2"' sh "$?" "$R/out"
+check "recovery rescue: module disabled, allowed module and metamodule kept" sh -c '[ -e "$1/example_mod/disable" ] && [ ! -e "$1/example_keep/disable" ] && [ ! -e "$1/example_meta/disable" ]' sh "$ADB/modules"
+check "recovery rescue: says what it kept" sh -c 'grep -qx "ui_print - Keeping example_keep (allowed)" "$1" && grep -qx "ui_print - Keeping example_meta (metamodule)" "$1"' sh "$R/out"
+check "recovery rescue: scripts of every folder disabled, hidden ones too, allowed script kept" sh -c '[ ! -x "$1/service.d/example.sh" ] && [ ! -x "$1/post-fs-data.d/.early.sh" ] && [ -x "$1/service.d/keep.sh" ]' sh "$ADB"
+check "recovery rescue: added to the waiting list, a module off by hand not listed" sh -c '[ "$(sort "$1")" = "$(printf "%s\n" module:example_mod module:example_prev "script:$2/post-fs-data.d/.early.sh" "script:$2/service.d/example.sh" | sort)" ]' sh "$DATA/state/rescue.list" "$ADB"
+check "recovery rescue: recorded as a level 2 rescue of what it switched off" sh -c '[ "$(cat "$1")" = "time=1700000001
+level=2
+reason=recovery flash
+count=3" ]' sh "$DATA/state/last-rescue"
+check "recovery rescue: counted fresh at level 2, gave-up mark removed" sh -c '[ "$(cat "$1/attempts")" = 0 ] && [ "$(cat "$1/level")" = 2 ] && [ ! -e "$1/gaveup" ]' sh "$DATA/state"
+check "recovery rescue: logged" has "$DATA/bp.log" " [recovery] RESCUE from recovery flash"
+check "recovery rescue: logs what it switched off and how many, like a rescue at boot" sh -c '[ "$(sed -n "s/^[0-9-]* [0-9:]* \[recovery\] //p" "$1")" = "RESCUE from recovery flash
+  disabled script $2/post-fs-data.d/.early.sh
+  disabled script $2/service.d/example.sh
+  disabled module example_mod
+RESCUE done - 3 item(s) disabled" ]' sh "$DATA/bp.log" "$ADB"
+check "recovery rescue: a modules image that cannot be mounted is reported, its mount point removed" sh -c 'grep -qx "ui_print ! Could not mount $2/ksu/modules.img" "$1" && [ ! -e "$3/data/local/tmp/bp-modules" ]' sh "$R/out" "$ADB" "$R"
+run bp.sh status
+check "recovery rescue: the items wait for Restore" hasx "$R/out" "rescue_items=4"
+
+# a script or module that cannot be switched off is not logged or shown as disabled and not counted,
+# like a rescue at boot; its line stays on the list (written first, Restore skips what is on)
+setup ub-recovery-chmod-fails
+add_script example.sh
+add_mod example_mod
+touch "$R/chmod.fail" "$R/touch.fail"
+run_ub
+rm -f "$R/chmod.fail" "$R/touch.fail"
+check "recovery rescue, script cannot be switched off: not logged as disabled" sh -c '[ -x "$1" ] && ! grep -q "disabled script" "$2" && grep -q " \[recovery\] RESCUE done - " "$2"' sh "$ADB/service.d/example.sh" "$DATA/bp.log"
+check "recovery rescue, module cannot be switched off: still on, not logged as disabled" sh -c '[ ! -e "$1/disable" ] && ! grep -q "disabled module" "$2"' sh "$ADB/modules/example_mod" "$DATA/bp.log"
+check "recovery rescue, items cannot be switched off: says so, not shown as disabled" sh -c 'grep -qx "ui_print ! Could not disable script example.sh" "$1" && grep -qx "ui_print ! Could not disable example_mod" "$1" && ! grep -q "Disabled" "$1"' sh "$R/out"
+check "recovery rescue, items cannot be switched off: not counted" sh -c 'grep -qx count=0 "$1" && grep -q " \[recovery\] RESCUE done - 0 item(s) disabled$" "$2"' sh "$DATA/state/last-rescue" "$DATA/bp.log"
+check "recovery rescue, items cannot be switched off: still listed" sh -c '[ "$(sort "$1")" = "$(printf "%s\n" module:example_mod "script:$2/service.d/example.sh" | sort)" ]' sh "$DATA/state/rescue.list" "$ADB"
+
+# older KernelSU / APatch keep modules in an image: one that mounts has its modules switched off and
+# listed like the others, then it is unmounted and the mount point removed
+setup ub-recovery-img
+mkdir -p "$ADB/ap" "$R/mount.src/example_img" "$R/mount.src/example_img_keep"
+: > "$ADB/ap/modules.img"
+echo example_img_keep >> "$DATA/allowed-modules.txt"
+run_ub
+check "recovery rescue, modules image mounts: found, its module disabled, allowed one kept" sh -c 'grep -qx "ui_print - Found $2/ap/modules.img" "$1" && grep -qx "ui_print - Disabled example_img" "$1" && grep -qx "ui_print - Keeping example_img_keep (allowed)" "$1" && [ -e "$3/example_img/disable" ] && [ ! -e "$3/example_img_keep/disable" ]' sh "$R/out" "$ADB" "$R/mount.src"
+check "recovery rescue, modules image mounts: listed and counted" sh -c '[ "$(cat "$1")" = module:example_img ] && grep -qx count=1 "$2"' sh "$DATA/state/rescue.list" "$DATA/state/last-rescue"
+check "recovery rescue, modules image mounts: unmounted, mount point removed" sh -c 'grep -qx "umount $2/data/local/tmp/bp-modules" "$1" && [ ! -e "$2/data/local/tmp/bp-modules" ]' sh "$R/calls" "$R"
+
+setup ub-recovery-no-data
+rm -rf "$R/data"
+run_ub
+check "recovery flash without /data/adb: exits 1" [ $? = 1 ]
+check "recovery flash without /data/adb: says why" hasx "$R/out" "ui_print ! /data/adb is not reachable. Is /data decrypted?"
+check "recovery flash without /data/adb: tried to mount /data" hasx "$R/calls" "mount /data"
+setup ub-manager-no-magisk
+run_ub BOOTMODE=true
+check "install without the installer functions: exits 1" [ $? = 1 ]
+check "install without the installer functions: says why" hasx "$R/out" " Please install Magisk v20.4+! "
+
+# trust-now while a rescue waits for Restore: the rescued items are off and would look new after
+# the restore, so it refuses and keeps the trusted setup
+setup cli-trust-now-rescue-waiting
+add_mod example_mod
+add_mod example_other
+trust
+cp "$DATA/state/baseline" "$R/baseline.before"
+touch "$ADB/modules/example_mod/disable"
+echo module:example_mod > "$DATA/state/rescue.list"
+add_mod example_new
+run bp.sh trust-now
+rc=$?
+check "trust-now while a rescue waits: refused with exit 1" [ "$rc" = 1 ]
+check "trust-now while a rescue waits: tells to restore first" hasx "$R/out" "A rescue is waiting for Restore. Restore first, then trust the setup."
+check "trust-now while a rescue waits: trusted setup unchanged, no temp copy" sh -c 'cmp -s "$1" "$2" && [ ! -e "$2.tmp" ]' sh "$R/baseline.before" "$DATA/state/baseline"
+run bp.sh restore
+run bp.sh modules
+check "trust-now while a rescue waits: restored module still trusted" hasx "$R/out" "example_mod	Example example_mod	v1	trusted	0"
+trust
+rc=$?
+check "trust-now with nothing waiting: trusts the setup" sh -c '[ "$1" = 0 ] && grep -qx "Current setup is now trusted." "$2" && grep -q "^module:example_new " "$3"' sh "$rc" "$R/out" "$DATA/state/baseline"
+
+# trust-now trusts only what ran in this boot: service.sh records it at its start (state/ran)
+setup cli-trust-now-ran
+add_mod example_mod
+add_mod example_new
+touch "$ADB/modules/example_new/disable"
+add_script example.sh
+add_script late.sh
+chmod 644 "$ADB/service.d/late.sh"
+echo 1 > "$R/boot_completed"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
+check "service.sh start: records this boot and what runs" sh -c '[ "$(head -n 1 "$1")" = "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && grep -qx "module:example_mod" "$1" && grep -qx "script:$2/example.sh $3" "$1" && ! grep -q "example_new\|late.sh" "$1"' sh "$DATA/state/ran" "$ADB/service.d" "$(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)"
+check "service.sh start: no temp copy of the record left" [ ! -e "$DATA/state/ran.tmp" ]
+rm -f "$ADB/modules/example_new/disable"
+chmod 755 "$ADB/service.d/late.sh"
+run bp.sh trust-now
+rc=$?
+check "trust-now: the module and script that ran are trusted" sh -c '[ "$1" = 0 ] && grep -q "^module:example_mod " "$2" && grep -q "^script:$3/example.sh " "$2"' sh "$rc" "$DATA/state/baseline" "$ADB/service.d"
+check "trust-now: module and script switched on since the boot are not trusted" sh -c '! grep -q "^module:example_new \|^script:$2/late.sh " "$1"' sh "$DATA/state/baseline" "$ADB/service.d"
+check "trust-now: says what it left out" hasx "$R/out" "Current setup is now trusted, except 2 item(s) switched on or changed since the boot: they did not run yet and stay new."
+check "trust-now: no temp copies left" sh -c '[ ! -e "$1/baseline.tmp" ] && [ ! -e "$1/trust" ] && [ ! -e "$1/trust.tmp" ]' sh "$DATA/state"
+run bp.sh modules
+check "trust-now: module switched on since the boot shows as new" hasx "$R/out" "example_new	Example example_new	v1	new	0"
+cp "$DATA/state/baseline" "$R/baseline.before"
+for c in missing empty other-boot; do
+  case $c in
+    missing) rm -f "$DATA/state/ran" ;;
+    empty) : > "$DATA/state/ran" ;;
+    other-boot) printf 'boot:example-older-boot\nmodule:example_mod\nmodule:example_new\n' > "$DATA/state/ran" ;;
+  esac
+  run bp.sh trust-now
+  rc=$?
+  check "trust-now, record of this boot $c: refused, trusted setup unchanged" sh -c '[ "$1" = 1 ] && grep -qx "No record of what runs in this boot. Reboot, then trust the setup." "$2" && cmp -s "$3" "$4" && [ ! -e "$4.tmp" ]' sh "$rc" "$R/out" "$R/baseline.before" "$DATA/state/baseline"
+done
+# an unreadable boot id cannot tell this boot's record from an older one: refused
+REAL_CAT=$(command -v cat)
+cat > "$W/bin/cat" <<EOF
+#!/bin/sh
+[ -f "\$STUB_R/no-boot-id" ] && [ "\$1" = /proc/sys/kernel/random/boot_id ] && exit 1
+exec "$REAL_CAT" "\$@"
+EOF
+chmod 755 "$W/bin/cat"
+printf 'boot:\nmodule:example_mod\nmodule:example_new\n' > "$DATA/state/ran"
+touch "$R/no-boot-id"
+run bp.sh trust-now
+check "trust-now, boot id unreadable: refused, trusted setup unchanged" sh -c '[ "$1" = 1 ] && grep -qx "No record of what runs in this boot. Reboot, then trust the setup." "$2" && cmp -s "$3" "$4"' sh "$?" "$R/out" "$R/baseline.before" "$DATA/state/baseline"
+rm -f "$R/no-boot-id"
+# the record cannot be written (temp copy blocked): no stale or partial record stays, trust-now refuses
+printf 'boot:%s\nmodule:example_new\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" > "$DATA/state/ran"
+mkdir "$DATA/state/ran.tmp"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
+check "service.sh start, record cannot be written: no record left" [ ! -e "$DATA/state/ran" ]
+run bp.sh trust-now
+check "service.sh start, record cannot be written: trust-now refuses" sh -c '[ "$1" = 1 ] && cmp -s "$2" "$3"' sh "$?" "$R/baseline.before" "$DATA/state/baseline"
+
+# ---------- WebUI script under node ----------
+
+if command -v node >/dev/null 2>&1; then
+  node "$REPO/tests/webui.js" "$REPO/webroot/index.html" > "$W/webui.out" 2>&1
+  wrc=$?
+  while IFS= read -r l; do
+    case "$l" in
+      "ok   "*) ok "${l#ok   }" ;;
+      "FAIL "*) bad "${l#FAIL }" ;;
+    esac
+  done < "$W/webui.out"
+  if [ "$wrc" != 0 ] && ! grep -q '^FAIL ' "$W/webui.out"; then bad "WebUI checks exited $wrc"; tail -n 5 "$W/webui.out"; fi
+else
+  skip "WebUI checks (no node)"
+fi
 
 echo ""
 echo "passed $PASS, failed $FAIL, skipped $SKIP (module scripts run with: $SH)"
