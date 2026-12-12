@@ -62,8 +62,10 @@ The protector never switches itself off and remembers exactly what each rescue d
 
 ## Rescue by hand
 
-- **Volume Up × 3** during the boot animation starts a rescue. Volume Down is left alone on
-  purpose: KernelSU and SukiSU use Volume Down × 3 for their own safe mode.
+- **Volume Up × 3** during the boot animation starts a rescue. Wait for the boot animation: from
+  SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the animation) reboots into
+  fastbootd instead. Volume Down is left alone on purpose: KernelSU and SukiSU use Volume Down × 3
+  for their own safe mode.
 - **Disable all** in the WebUI works like a level 2 rescue.
 - **Flash the module zip in TWRP** (or another custom recovery) when the phone cannot boot far
   enough to run the protector. It installs nothing there - it switches off all modules and
