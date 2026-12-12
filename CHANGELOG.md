@@ -1,4 +1,4 @@
-## Unreleased
+## v1.7
 
 - The module card no longer says "Rescued: 0 item(s) disabled" after a rescue that switched nothing off
 - A boot that started with a rescue waiting for Restore is not trusted, also when the rescue is restored or closed during it
@@ -20,7 +20,7 @@
 - Help: the module badges table also lists REMOVING, NOT EXECUTABLE and PROTECTOR
 - Help and README: the log is read with bp.sh log, which also shows the older part kept after a rotation
 - README: an "After a rescue" section, the full bp.sh command table, and which limits the WebUI can change
-- Tests: tests/webui.js runs the WebUI script under node from tests/run.sh, and run.sh covers the changes above
+- Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
 ## v1.6
 
