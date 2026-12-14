@@ -649,6 +649,15 @@ run bp.sh conf
 check "set-conf: config without final newline gets the new setting" hasx "$R/out" "MAX_ATTEMPTS=5"
 check "set-conf: config without final newline keeps its last setting" hasx "$DATA/config" "VOLKEY_RESCUE=0"
 
+# the module card while armed, from the setting and the trusted setup (refresh_desc in common.sh)
+setup fork-cli-card-armed
+run bp.sh set-conf SYSTEMUI_MONITOR 1
+check "module card armed, SystemUI watched, no trusted setup yet" hasx "$MOD/module.prop" "description=🛡️ Armed | Boot 🟢 | SystemUI 🟢 | Learning setup 🟡"
+add_mod example_mod
+trust
+run bp.sh set-conf SYSTEMUI_MONITOR 0
+check "module card armed, SystemUI not watched, setup trusted" hasx "$MOD/module.prop" "description=🛡️ Armed | Boot 🟢 | SystemUI ⚪ off | Setup trusted 🟢"
+
 setup cli-list-tmp-fails
 echo example_keep >> "$DATA/allowed-modules.txt"
 mkdir "$DATA/allowed-modules.txt.tmp"
@@ -1329,6 +1338,31 @@ STUB_TICK=10 STUB_SHUTDOWN_AFTER=8 run service.sh
 check "Volume Up rescue switched off: no key watcher" [ ! -e "$R/getevent.ran" ]
 check "Volume Up rescue switched off: good boot, no rescue" sh -c 'grep -q "Good boot" "$1" && ! grep -q RESCUE "$1"' sh "$DATA/bp.log"
 
+# Volume Up rescue on, other keys only (Volume Down x3 is the root manager's safe mode): the
+# boot completes once the watcher has read them, the watcher is stopped and its files go
+setup fork-svc-volkey-other-keys
+add_mod example_mod
+conf VOLKEY_RESCUE 1
+for i in 1 2 3; do
+  printf '%s\n' '/dev/input/event1: EV_KEY       KEY_VOLUMEDOWN       DOWN' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         UP'
+done > "$R/getevent.out"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+[ -e "\$STUB_R/waited" ] && exit 1
+touch "\$STUB_R/waited"
+i=0
+while [ ! -e "\$STUB_R/getevent.ran" ] && [ "\$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=\$((i + 1)); done
+"$REAL_SLEEP" 0.5
+echo 1 > "\$STUB_R/boot_completed"
+exit 1
+EOF
+chmod 755 "$R/pidof"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=8 run service.sh
+check "Volume Up rescue on, other keys only: key watcher started" [ -e "$R/getevent.ran" ]
+check "Volume Up rescue on, other keys only: watcher files removed after the boot" sh -c '[ ! -e "$1/volkey.fifo" ] && [ ! -e "$1/volkey" ]' sh "$DATA/state"
+check "Volume Up rescue on, other keys only: good boot, no rescue" sh -c 'grep -q "Good boot" "$1" && ! grep -q RESCUE "$1" && [ ! -e "$2/disable" ]' sh "$DATA/bp.log" "$ADB/modules/example_mod"
+
 setup fork-svc-zygote-loop
 add_mod example_mod
 echo 1 > "$R/zygote.ppid"
@@ -1585,6 +1619,20 @@ setup fork-ub-manager-no-magisk
 run_ub BOOTMODE=true
 check "install without the installer functions: exits 1" [ $? = 1 ]
 check "install without the installer functions: says why" hasx "$R/out" " Please install Magisk v20.4+! "
+# from a root manager with its installer functions (util_functions.sh): installs through
+# install_module, or refuses an installer older than v20.4
+setup fork-ub-manager
+mkdir -p "$ADB/magisk"
+printf '%s\n' 'MAGISK_VER_CODE=27000' 'install_module() { echo "install_module $ZIPFILE" >> "$STUB_R/calls"; }' > "$ADB/magisk/util_functions.sh"
+run_ub BOOTMODE=true
+check "install from a root manager: exits 0" [ $? = 0 ]
+check "install from a root manager: installs through install_module" hasx "$R/calls" "install_module $R/example.zip"
+setup fork-ub-manager-old
+mkdir -p "$ADB/magisk"
+printf '%s\n' 'MAGISK_VER_CODE=20300' 'install_module() { echo "install_module $ZIPFILE" >> "$STUB_R/calls"; }' > "$ADB/magisk/util_functions.sh"
+run_ub BOOTMODE=true
+check "install from a root manager older than v20.4: exits 1" [ $? = 1 ]
+check "install from a root manager older than v20.4: says why, installs nothing" sh -c 'grep -qx " Please install Magisk v20.4+! " "$1" && ! grep -q install_module "$2"' sh "$R/out" "$R/calls"
 
 # trust-now while a rescue waits for Restore: the rescued items are off and would look new after
 # the restore, so it refuses and keeps the trusted setup
