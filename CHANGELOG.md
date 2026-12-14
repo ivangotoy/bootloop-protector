@@ -1,3 +1,7 @@
+## v1.7
+
+- Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
+
 ## v1.6
 
 - When a file cannot be written (a full /data), Never disable, set-conf and trust-now report
