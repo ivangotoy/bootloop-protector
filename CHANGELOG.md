@@ -2,6 +2,11 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes
+
+- Help and README: on Magisk, Magisk's own Safe Mode switches every module off (this one too) after two boots
+  in a row that did not finish, before the boot-loop rescue runs; switch the protector back on afterwards
+
 ## v1.6
 
 - When a file cannot be written (a full /data), Never disable, set-conf and trust-now report

@@ -186,6 +186,10 @@ All commands of `bp.sh` (without arguments it prints this list and exits 1):
   boot image) cannot be caught - flash the zip in recovery.
 - A hard boot loop needs the failed boots to happen first, because the phone restarts before
   anything can react. Lower *Failed boots before a rescue* for a faster reaction.
+- On Magisk: Magisk documents its own Safe Mode. After two boots in a row that did not finish, it
+  switches every module off, this one too, before any module script runs, so the boot-loop rescue
+  does not run there. Switch Bootloop Protector back on in Magisk afterwards. Zygote crash loops,
+  Volume Up × 3 and SystemUI crash loops are caught inside the boot and come first.
 - Changes made directly to the system partition, outside of modules, are not undone.
 
 ## Tests
