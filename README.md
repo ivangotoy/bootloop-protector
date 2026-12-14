@@ -112,7 +112,9 @@ The module card in the root manager also shows the state at a glance:
 
 1. Uninstall any other bootloop protector first (two of them would fight each other).
    Leftovers of Yet Another Bootloop Protector are cleaned up automatically.
-2. Flash the zip in KernelSU, SukiSU Ultra, APatch or Magisk and reboot.
+2. Flash the zip in KernelSU, SukiSU Ultra, APatch or Magisk and reboot. The zip is on the
+   [Releases](https://git.digtvbg.com/ivangotoy/bootloop-protector/releases) page of this
+   repository; later updates show up in the root manager.
 3. Use the phone normally for 10 minutes - the setup becomes trusted.
 
 ## Files
