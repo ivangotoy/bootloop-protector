@@ -1399,6 +1399,36 @@ check "Volume Up watcher ended before the boot completed: key watcher started" [
 check "Volume Up watcher ended before the boot completed: no signal to its old pids" sh -c '! grep -q "^kill " "$1" && ! grep -q "^pgrep " "$1"' sh "$R/calls"
 check "Volume Up watcher ended before the boot completed: files removed, good boot" sh -c '[ ! -e "$1/volkey.fifo" ] && [ ! -e "$1/volkey" ] && grep -q "Good boot" "$2"' sh "$DATA/state" "$DATA/bp.log"
 
+# Volume Up x3 read after the last poll of the boot loop, in the poll the boot completes: still a rescue.
+# getevent.out is a fifo, so the presses reach the watcher only when that poll writes them; kill only
+# records (run-nokill), as getevent ends after them
+setup fork-svc-volkey-at-completion
+add_mod example_mod
+conf VOLKEY_RESCUE 1
+mkfifo "$R/getevent.out"
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+[ -e "\$STUB_R/waited" ] && exit 1
+touch "\$STUB_R/waited"
+i=0
+while [ ! -e "\$STUB_R/getevent.ran" ] && [ "\$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=\$((i + 1)); done
+[ -e "\$STUB_R/getevent.ran" ] || exit 1
+for k in 1 2 3; do
+  printf '%s\n' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         DOWN' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         UP'
+done > "\$STUB_R/getevent.out"
+i=0
+while [ ! -e "\$STUB_R/data/adb/bootloop-protector/state/volkey" ] && [ "\$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=\$((i + 1)); done
+echo 1 > "\$STUB_R/boot_completed"
+exit 1
+EOF
+chmod 755 "$R/pidof"
+_rs=$RUN_SH; RUN_SH=$W/run-nokill
+STUB_TICK=1 STUB_SHUTDOWN_AFTER=20 run service.sh
+RUN_SH=$_rs
+check "Volume Up x3 read as the boot completes: rescue by hand" has "$DATA/bp.log" "RESCUE level 2 - reason: volume keys (by hand)"
+check "Volume Up x3 read as the boot completes: module disabled, reboots" sh -c '[ -e "$1/disable" ] && grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB/modules/example_mod" "$R/calls"
+
 setup fork-svc-zygote-loop
 add_mod example_mod
 echo 1 > "$R/zygote.ppid"

@@ -139,6 +139,8 @@ while [ "$(getprop sys.boot_completed)" != 1 ]; do
   fi
   sleep 2
 done
+# three presses the watcher read after the last poll (the boot completed in between) still count
+volkey_check
 volkey_stop
 bp_log "Boot completed in $(( $(now) - start ))s"
 

@@ -11,6 +11,8 @@
 - The Volume Up watcher is stopped at the end of the boot only while it still runs: when getevent
   ended early (no input device), its old process ids, which may belong to other processes by then,
   are no longer signalled
+- Volume Up × 3 read in the last moments of the boot (after the last check, before the boot completed)
+  starts the rescue; before, it was dropped when the watcher stopped
 
 ## v1.6
 
