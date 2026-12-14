@@ -192,6 +192,9 @@ All commands of `bp.sh` (without arguments it prints this list and exits 1):
   switches every module off, this one too, before any module script runs, so the boot-loop rescue
   does not run there. Switch Bootloop Protector back on in Magisk afterwards. Zygote crash loops,
   Volume Up × 3 and SystemUI crash loops are caught inside the boot and come first.
+- After Magisk's Safe Mode switches every module off, the count of failed boots is kept: with
+  *Failed boots before a rescue* at 2, the first boot after Bootloop Protector is switched back on can
+  start a rescue.
 - Changes made directly to the system partition, outside of modules, are not undone.
 
 ## Tests

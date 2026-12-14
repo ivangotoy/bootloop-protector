@@ -16,6 +16,8 @@
 - Restart SystemUI (WebUI, bp.sh restart-systemui) says "Could not restart SystemUI (not running or kill
   refused)" and exits 1 when no SystemUI process was found or the kill failed, and the WebUI shows it
   as an error; before, it said "SystemUI restarted." and paused the SystemUI monitor for 30 s anyway
+- Help and README Limits: after Magisk's Safe Mode the count of failed boots is kept, so with "Failed boots
+  before a rescue" at 2 the first boot after switching the protector back on can start a rescue
 
 ## v1.6
 

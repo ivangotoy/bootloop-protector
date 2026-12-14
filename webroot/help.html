@@ -340,6 +340,7 @@
     <li>A module that breaks the phone before the root manager runs any script (for example a broken kernel or boot image) cannot be caught - flash the zip in recovery.</li>
     <li>A hard boot loop needs the failed boots to happen first, because the phone restarts before anything can react. Lower <em>Failed boots before a rescue</em> for a faster reaction.</li>
     <li>On Magisk: Magisk documents its own Safe Mode. After two boots in a row that did not finish, it switches every module off, this one too, before any module script runs, so the boot-loop rescue does not run there. Switch Bootloop Protector back on in Magisk afterwards. Zygote crash loops, Volume Up × 3 and SystemUI crash loops are caught inside the boot and come first.</li>
+    <li>After Magisk's Safe Mode switches every module off, the count of failed boots is kept: with <em>Failed boots before a rescue</em> at 2, the first boot after Bootloop Protector is switched back on can start a rescue.</li>
     <li>Changes made directly to the system partition, outside of modules, are not undone.</li>
     <li>Problems that are not caused by modules or scripts end in <em>Gave up</em>, so the protector never keeps rebooting on its own.</li>
   </ul>
