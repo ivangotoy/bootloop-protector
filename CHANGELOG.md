@@ -8,6 +8,9 @@
   in a row that did not finish, before the boot-loop rescue runs; switch the protector back on afterwards
 - README: the zip is on the Releases page of this repository, and later updates show up in the root manager
 - Help: the Commands box lists rescue-list and restore-item, to bring back one item from a root terminal
+- The Volume Up watcher is stopped at the end of the boot only while it still runs: when getevent
+  ended early (no input device), its old process ids, which may belong to other processes by then,
+  are no longer signalled
 
 ## v1.6
 

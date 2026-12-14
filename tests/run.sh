@@ -97,7 +97,8 @@ EOF
 # no process ever matches unless a test adds $R/pidof, whose pids are above
 # any pid_max: nothing real can be signalled
 printf '#!/bin/sh\n[ -x "$STUB_R/pidof" ] && exec "$STUB_R/pidof" "$@"\nexit 1\n' > "$W/bin/pidof"
-printf '#!/bin/sh\nexit 1\n' > "$W/bin/pgrep"
+# pgrep finds no process; each call is recorded
+printf '#!/bin/sh\necho "pgrep $*" >> "$STUB_R/calls"\nexit 1\n' > "$W/bin/pgrep"
 # chmod fails while a test keeps $STUB_R/chmod.fail (a script that cannot be switched off)
 REAL_CHMOD=$(command -v chmod)
 cat > "$W/bin/chmod" <<EOF
@@ -1369,6 +1370,34 @@ check "Volume Up rescue on, other keys only: key watcher started" [ -e "$R/getev
 check "Volume Up rescue on, other keys only: key watcher stopped after the boot" sh -c '[ -s "$1" ] && ! kill -0 "$(cat "$1")" 2>/dev/null' sh "$R/getevent.pid"
 check "Volume Up rescue on, other keys only: watcher files removed after the boot" sh -c '[ ! -e "$1/volkey.fifo" ] && [ ! -e "$1/volkey" ]' sh "$DATA/state"
 check "Volume Up rescue on, other keys only: good boot, no rescue" sh -c 'grep -q "Good boot" "$1" && ! grep -q RESCUE "$1" && [ ! -e "$2/disable" ]' sh "$DATA/bp.log" "$ADB/modules/example_mod"
+
+# getevent ends at once (no input device): the key watcher is gone when the boot completes, its pids
+# may belong to other processes by then, so nothing is signalled. kill is a function here that only
+# records "kill ARGS" in calls: no signal is sent, also not by a script that would signal the old pids
+printf '#!/bin/sh\nexec %s -c '"'"'kill() { echo "kill $*" >> "$STUB_R/calls"; }; sleep() { "%s/bin/sleep" "$@"; }; . "$0"'"'"' "$@"\n' "$SH" "$W" > "$W/run-nokill"
+chmod 755 "$W/run-nokill"
+setup fork-svc-volkey-exited
+add_mod example_mod
+conf VOLKEY_RESCUE 1
+# the first poll waits (at most 10 s) until getevent has run and ended, then the boot completes
+cat > "$R/pidof" <<EOF
+#!/bin/sh
+[ "\$1" = zygote64 ] || exit 1
+[ -e "\$STUB_R/waited" ] && exit 1
+touch "\$STUB_R/waited"
+i=0
+while [ ! -e "\$STUB_R/getevent.ran" ] && [ "\$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=\$((i + 1)); done
+"$REAL_SLEEP" 1
+echo 1 > "\$STUB_R/boot_completed"
+exit 1
+EOF
+chmod 755 "$R/pidof"
+_rs=$RUN_SH; RUN_SH=$W/run-nokill
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=8 run service.sh
+RUN_SH=$_rs
+check "Volume Up watcher ended before the boot completed: key watcher started" [ -e "$R/getevent.ran" ]
+check "Volume Up watcher ended before the boot completed: no signal to its old pids" sh -c '! grep -q "^kill " "$1" && ! grep -q "^pgrep " "$1"' sh "$R/calls"
+check "Volume Up watcher ended before the boot completed: files removed, good boot" sh -c '[ ! -e "$1/volkey.fifo" ] && [ ! -e "$1/volkey" ] && grep -q "Good boot" "$2"' sh "$DATA/state" "$DATA/bp.log"
 
 setup fork-svc-zygote-loop
 add_mod example_mod

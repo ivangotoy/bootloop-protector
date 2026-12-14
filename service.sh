@@ -85,13 +85,23 @@ volkey_check() {
   exit 0
 }
 
+# vk_child PID - PID is still a running child of this script. A watcher that ended (getevent
+# without an input device) may be reaped already and its pid given to another process, which
+# must not be signalled; stat is read after the last ")", as the name may hold spaces
+vk_child() {
+  _st=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  _st=${_st##*") "}
+  set -- $_st
+  [ "$1" != Z ] && [ "$2" = "$$" ]
+}
+
 volkey_stop() {
-  if [ -n "$VK_GE" ]; then
+  if [ -n "$VK_GE" ] && vk_child "$VK_GE"; then
     # timeout may not pass the signal on, so stop getevent itself as well
     for p in $(pgrep -P "$VK_GE" 2>/dev/null); do kill "$p" 2>/dev/null; done
     kill "$VK_GE" 2>/dev/null
   fi
-  [ -n "$VK_PID" ] && kill "$VK_PID" 2>/dev/null
+  [ -n "$VK_PID" ] && vk_child "$VK_PID" && kill "$VK_PID" 2>/dev/null
   VK_PID=""
   VK_GE=""
   rm -f "$VK_FLAG" "$VK_FIFO"
