@@ -7,6 +7,7 @@
 - Help and README: on Magisk, Magisk's own Safe Mode switches every module off (this one too) after two boots
   in a row that did not finish, before the boot-loop rescue runs; switch the protector back on afterwards
 - README: the zip is on the Releases page of this repository, and later updates show up in the root manager
+- Help: the Commands box lists rescue-list and restore-item, to bring back one item from a root terminal
 
 ## v1.6
 
