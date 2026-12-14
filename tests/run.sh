@@ -1496,13 +1496,34 @@ check "one soft reboot: SystemUI gets 90 s" [ "$(state sysui-ignore)" = "$(( $(c
 check "one soft reboot: no failure, no reboot" sh -c '! grep -q FAILURE "$1" && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls"
 
 setup fork-cli-restart-systemui
-# SystemUI at a pid above any pid_max: the kill reaches no process
-printf '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\necho 99999999\n' > "$R/pidof"
+# SystemUI is a sleep this test started: the kill reaches only that process
+"$REAL_SLEEP" 30 &
+ui=$!
+printf '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\necho %s\n' "$ui" > "$R/pidof"
 chmod 755 "$R/pidof"
 run bp.sh restart-systemui
-check "restart-systemui: says so" hasx "$R/out" "SystemUI restarted."
+rc=$?
+wait "$ui"
+urc=$?
+check "restart-systemui: says so, exits 0" sh -c 'grep -qx "SystemUI restarted." "$1" && [ "$2" = 0 ]' sh "$R/out" "$rc"
+check "restart-systemui: SystemUI stopped" [ "$urc" -gt 128 ]
 check "restart-systemui: SystemUI ignored for the next 30 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/clock") + 30 ))" ]
 check "restart-systemui: logged" has "$DATA/bp.log" "SystemUI restart asked by hand"
+
+# no SystemUI process, or one the kill cannot reach (a pid above any pid_max): no restart, said so,
+# exit 1, and the SystemUI monitor keeps the pause it had (none is added)
+for c in none refused; do
+  setup "fork-cli-restart-systemui-$c"
+  echo 1700000123 > "$DATA/state/sysui-ignore"
+  if [ "$c" = refused ]; then
+    printf '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\necho 99999999\n' > "$R/pidof"
+    chmod 755 "$R/pidof"
+  fi
+  run bp.sh restart-systemui
+  rc=$?
+  check "restart-systemui, SystemUI $c: says it could not, exits 1" sh -c '[ "$(cat "$1")" = "Could not restart SystemUI (not running or kill refused)" ] && [ "$2" = 1 ]' sh "$R/out" "$rc"
+  check "restart-systemui, SystemUI $c: monitor pause unchanged" [ "$(state sysui-ignore)" = 1700000123 ]
+done
 
 # ---------- customize.sh (install and update) ----------
 

@@ -13,6 +13,9 @@
   are no longer signalled
 - Volume Up × 3 read in the last moments of the boot (after the last check, before the boot completed)
   starts the rescue; before, it was dropped when the watcher stopped
+- Restart SystemUI (WebUI, bp.sh restart-systemui) says "Could not restart SystemUI (not running or kill
+  refused)" and exits 1 when no SystemUI process was found or the kill failed, and the WebUI shows it
+  as an error; before, it said "SystemUI restarted." and paused the SystemUI monitor for 30 s anyway
 
 ## v1.6
 

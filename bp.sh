@@ -320,9 +320,21 @@ case "$1" in
     ;;
 
   restart-systemui)
+    # no SystemUI, or a kill refused: said so (exit 1), and the monitor keeps watching as before
+    pids=$(pidof "$SYSTEMUI")
+    if [ -z "$pids" ]; then
+      echo "Could not restart SystemUI (not running or kill refused)"
+      exit 1
+    fi
+    old=$(state_num sysui-ignore 0)
     state_set sysui-ignore $(( $(now) + 30 ))
     bp_log "SystemUI restart asked by hand"
-    kill $(pidof "$SYSTEMUI") 2>/dev/null
+    # unquoted: pidof may name several processes
+    if ! kill $pids 2>/dev/null; then
+      state_set sysui-ignore "$old"
+      echo "Could not restart SystemUI (not running or kill refused)"
+      exit 1
+    fi
     echo "SystemUI restarted."
     ;;
 

@@ -257,6 +257,36 @@ async function run(name, answers, body) {
     }
   }
 
+  // Restart SystemUI with the answer of the real bp.sh (on a fake /data whose pidof names PID, or
+  // no process): SystemUI stopped (a sleep of this test) shows the done line; no SystemUI shows
+  // the failure line as an error
+  const path = require('path'), os = require('os'), { spawn } = require('child_process');
+  const repo = path.resolve(path.dirname(process.argv[2]), '..');
+  function realBp(args, pid) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-webui-'));
+    try {
+      fs.mkdirSync(path.join(root, 'bin'));
+      fs.writeFileSync(path.join(root, 'bin', 'pidof'), '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\n' + (pid ? 'echo ' + pid + '\n' : 'exit 1\n'), { mode: 0o755 });
+      const env = Object.assign({}, process.env, { BP_ROOT: root, PATH: path.join(root, 'bin') + ':' + process.env.PATH });
+      try { return execFileSync('sh', [path.join(repo, 'bp.sh')].concat(args), { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+      catch (e) { return String(e.stdout || '') + String(e.stderr || ''); }
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+  const ui = spawn('sleep', ['30'], { stdio: 'ignore' });
+  ui.unref();
+  const uiEnd = new Promise((r) => ui.on('exit', (code, sig) => r(sig)));
+  for (const [what, pid, type, shown] of [['SystemUI running', ui.pid, 'ok', 'SystemUI restarted.'],
+    ['no SystemUI', 0, 'err', 'Could not restart SystemUI (not running or kill refused)']]) {
+    const ans = realBp(['restart-systemui'], pid);
+    p = await run('restart-real-' + what, { 'restart-systemui': ans, status: STATUS, modules: '', scripts: '' }, async (p) => {
+      const b = el('btn'); b.classList.add('arm'); b._label = '';
+      await p.ctx.restartUi(b);
+    });
+    check('webui restart SystemUI, real bp.sh, ' + what + ': ' + type + ' toast', p.toasts.length > 0 && p.toasts[0][0] === type && p.toasts[0][1] === shown);
+  }
+  check('webui restart SystemUI, real bp.sh, SystemUI running: SystemUI stopped',
+    (await Promise.race([uiEnd, new Promise((r) => setTimeout(() => r('alive'), 2000))])) === 'SIGTERM');
+
   // the status bar for each state bp.sh status reports
   const STATES = [
     ['gave up', 'gaveup=1\nrescue_items=0\nboot_completed=1\ntrusted=1\n', 'Gave up'],
