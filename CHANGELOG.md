@@ -18,6 +18,9 @@
   as an error; before, it said "SystemUI restarted." and paused the SystemUI monitor for 30 s anyway
 - Help and README Limits: after Magisk's Safe Mode the count of failed boots is kept, so with "Failed boots
   before a rescue" at 2 the first boot after switching the protector back on can start a rescue
+- Keep disabled (bp.sh dismiss) and Clear log (bp.sh clear-log) say "Could not close the rescue" or "Could not
+  clear the log" and exit 1 when the files cannot be removed; before, they said the rescue was closed or the
+  log cleared, and the WebUI showed it as done
 
 ## v1.6
 

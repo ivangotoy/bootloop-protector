@@ -260,7 +260,7 @@ case "$1" in
 
   dismiss)
     # Keep the rescued items disabled, just close the rescue
-    rm -f "$BP_STATE/rescue.list" "$BP_STATE/last-rescue" "$BP_STATE/gaveup"
+    rm -f "$BP_STATE/rescue.list" "$BP_STATE/last-rescue" "$BP_STATE/gaveup" || { echo "Could not close the rescue"; exit 1; }
     bp_log "Rescue closed - disabled items stay disabled"
     refresh_desc
     echo "Rescue closed. The items stay disabled."
@@ -400,7 +400,7 @@ case "$1" in
     ;;
 
   clear-log)
-    rm -f "$BP_LOG" "$BP_LOG.old"
+    rm -f "$BP_LOG" "$BP_LOG.old" || { echo "Could not clear the log"; exit 1; }
     bp_log "Log cleared"
     echo "Log cleared."
     ;;

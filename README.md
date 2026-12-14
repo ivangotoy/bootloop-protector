@@ -173,14 +173,14 @@ All commands of `bp.sh` (without arguments it prints this list and exits 1):
 | `rescue-list` | what waits for Restore | `module:ID` and `script:PATH` lines |
 | `restore` | switches on everything that waits, closes the rescue | how many items it re-enabled |
 | `restore-item module:ID\|script:PATH` | switches on one item that waits; the rescue stays open while others wait | what it re-enabled, or why not |
-| `dismiss` | closes the rescue, the items stay off | a confirmation |
+| `dismiss` | closes the rescue, the items stay off | a confirmation, or why not (exit 1) |
 | `disable-all` | switches off every module and general script like a level 2 rescue | how many items it disabled |
 | `enable-all` | switches on every module and what a rescue switched off | how many modules it enabled |
 | `trust-now` | trusts what ran in this boot (refused while a rescue waits) | what stays new, or why not |
 | `restart-systemui` | restarts SystemUI, not counted as a crash | a confirmation, or why not (exit 1) |
 | `log` | the log, older part first | the log |
 | `save-log` | saves the log with a short report to Download | the name of the saved file |
-| `clear-log` | empties the log | a confirmation |
+| `clear-log` | empties the log | a confirmation, or why not (exit 1) |
 
 ## Limits
 

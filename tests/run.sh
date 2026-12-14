@@ -1510,6 +1510,29 @@ check "restart-systemui: SystemUI stopped" [ "$urc" -gt 128 ]
 check "restart-systemui: SystemUI ignored for the next 30 s" [ "$(state sysui-ignore)" = "$(( $(cat "$R/clock") + 30 ))" ]
 check "restart-systemui: logged" has "$DATA/bp.log" "SystemUI restart asked by hand"
 
+# dismiss and clear-log when the files they remove sit in a folder that is not writable: said so
+# (the last line, which the WebUI shows), exit 1, nothing logged as done
+setup fork-cli-remove-fails
+if [ "$(id -u)" = 0 ]; then
+  skip "dismiss and clear-log, folder not writable (root removes any file)"
+else
+  echo module:example_mod > "$DATA/state/rescue.list"
+  printf 'time=1700000000\nlevel=2\nreason=example\ncount=1\n' > "$DATA/state/last-rescue"
+  chmod 555 "$DATA/state"
+  run bp.sh dismiss
+  rc=$?
+  chmod 755 "$DATA/state"
+  check "dismiss, rescue record cannot be removed: says so, exits 1" sh -c '[ "$(tail -n 1 "$1")" = "Could not close the rescue" ] && [ "$2" = 1 ]' sh "$R/out" "$rc"
+  check "dismiss, rescue record cannot be removed: not logged as closed, still waiting" sh -c '! grep -q "Rescue closed" "$1" && [ -s "$2" ]' sh "$DATA/bp.log" "$DATA/state/rescue.list"
+  echo "example old line" > "$DATA/bp.log"
+  chmod 555 "$DATA"
+  run bp.sh clear-log
+  rc=$?
+  chmod 755 "$DATA"
+  check "clear-log, log cannot be removed: says so, exits 1" sh -c '[ "$(tail -n 1 "$1")" = "Could not clear the log" ] && [ "$2" = 1 ]' sh "$R/out" "$rc"
+  check "clear-log, log cannot be removed: log kept, not logged as cleared" sh -c 'grep -qx "example old line" "$1" && ! grep -q "Log cleared" "$1"' sh "$DATA/bp.log"
+fi
+
 # no SystemUI process, or one the kill cannot reach (a pid above any pid_max): no restart, said so,
 # exit 1, and the SystemUI monitor keeps the pause it had (none is added)
 for c in none refused; do
