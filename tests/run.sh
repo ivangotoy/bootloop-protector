@@ -1288,14 +1288,19 @@ rm -f "$R/shutdown.n"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=16 run service.sh
 check "service: a changed script is trusted with its new checksum by the next boot that ran it" grep -qx "script:$ADB/service.d/example.sh $(cksum < "$ADB/service.d/example.sh" | cut -d' ' -f1)" "$DATA/state/baseline"
 
-# Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out;
+# Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out and,
+# while a row keeps $STUB_R/getevent.hold (the path of a real sleep), records its pid and stays
+# running like the real one, so the watcher is stopped by service.sh while it is alive;
 # cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
 REAL_CUT=$(command -v cut)
 REAL_SLEEP=$(command -v sleep)
 cat > "$W/bin/getevent" <<'EOF'
 #!/bin/sh
+[ -f "$STUB_R/getevent.hold" ] && echo $$ > "$STUB_R/getevent.pid"
 touch "$STUB_R/getevent.ran"
 cat "$STUB_R/getevent.out" 2>/dev/null
+[ -f "$STUB_R/getevent.hold" ] && exec "$(cat "$STUB_R/getevent.hold")" 60
+exit 0
 EOF
 cat > "$W/bin/cut" <<EOF
 #!/bin/sh
@@ -1343,6 +1348,7 @@ check "Volume Up rescue switched off: good boot, no rescue" sh -c 'grep -q "Good
 setup fork-svc-volkey-other-keys
 add_mod example_mod
 conf VOLKEY_RESCUE 1
+echo "$REAL_SLEEP" > "$R/getevent.hold"
 for i in 1 2 3; do
   printf '%s\n' '/dev/input/event1: EV_KEY       KEY_VOLUMEDOWN       DOWN' '/dev/input/event1: EV_KEY       KEY_VOLUMEUP         UP'
 done > "$R/getevent.out"
@@ -1360,6 +1366,7 @@ EOF
 chmod 755 "$R/pidof"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=8 run service.sh
 check "Volume Up rescue on, other keys only: key watcher started" [ -e "$R/getevent.ran" ]
+check "Volume Up rescue on, other keys only: key watcher stopped after the boot" sh -c '[ -s "$1" ] && ! kill -0 "$(cat "$1")" 2>/dev/null' sh "$R/getevent.pid"
 check "Volume Up rescue on, other keys only: watcher files removed after the boot" sh -c '[ ! -e "$1/volkey.fifo" ] && [ ! -e "$1/volkey" ]' sh "$DATA/state"
 check "Volume Up rescue on, other keys only: good boot, no rescue" sh -c 'grep -q "Good boot" "$1" && ! grep -q RESCUE "$1" && [ ! -e "$2/disable" ]' sh "$DATA/bp.log" "$ADB/modules/example_mod"
 
