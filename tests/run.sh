@@ -571,6 +571,26 @@ echo example/build/a > "$DATA/state/fingerprint"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=20 run service.sh
 check "service: a good boot records the build fingerprint" sh -c 'grep -q "Good boot" "$1" && [ "$(cat "$2")" = example/build/b ]' sh "$DATA/bp.log" "$DATA/state/fingerprint"
 
+# a Boot timeout of 900 s already is the longest one: a new build gets no update line and no
+# fp-grace record
+setup svc-fp-timeout-900
+conf BOOT_TIMEOUT 900
+echo 1 > "$R/boot_completed"
+echo example/build/b > "$R/fingerprint"
+echo example/build/a > "$DATA/state/fingerprint"
+echo 1 > "$DATA/state/attempts"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "service, system update with Boot timeout 900: no update line and no fp-grace" sh -c 'grep -q "Good boot" "$1" && ! grep -q "System update detected" "$1" && [ ! -e "$2" ]' sh "$DATA/bp.log" "$DATA/state/fp-grace"
+
+# a good boot where getprop answers no build keeps the build recorded before (an empty record
+# would give the next system update no longer boot)
+setup svc-fp-good-no-answer
+echo 1 > "$R/boot_completed"
+rm -f "$R/fingerprint"
+echo example/build/a > "$DATA/state/fingerprint"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "service: a good boot with no build answer keeps the recorded fingerprint" sh -c 'grep -q "Good boot" "$1" && [ "$(cat "$2")" = example/build/a ]' sh "$DATA/bp.log" "$DATA/state/fingerprint"
+
 setup svc-charger
 conf BOOT_TIMEOUT 60
 echo charger > "$R/bootmode"
