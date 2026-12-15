@@ -21,6 +21,12 @@
 - Keep disabled (bp.sh dismiss) and Clear log (bp.sh clear-log) say "Could not close the rescue" or "Could not
   clear the log" and exit 1 when the files cannot be removed; before, they said the rescue was closed or the
   log cleared, and the WebUI showed it as done
+- Releases (fork build): the build and the off-device tests, which run as the unprivileged build user, can
+  no longer set the environment or the PATH of the later release steps through the runner's step files; a
+  build or test run that writes them stops the release
+- Releases (fork build): when another commit lands on main while a release publishes, the release commits
+  its update.json on top of it (up to 5 tries) instead of stopping with update.json still naming the
+  release before
 
 ## v1.6
 
