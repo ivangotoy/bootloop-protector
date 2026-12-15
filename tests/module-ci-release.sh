@@ -92,6 +92,7 @@ scenario() {
   printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
   (cd "$REPO" && tar -c --exclude=./.git --exclude=./.ci-out .) | tar -x -C "$S/seed"
   [ -n "$2" ] && printf '%s\n' "$2" >> "$S/seed/.forgejo/module-ci.conf"
+  [ -n "${CL_EXTRA:-}" ] && printf '%s\n' "$CL_EXTRA" >> "$S/seed/CHANGELOG.md"
   # the fork's last published update.json: none unless LAST_JSON gives one
   rm -f "$S/seed/.forgejo/update.json"
   [ -n "${LAST_JSON:-}" ] && printf '%s\n' "$LAST_JSON" > "$S/seed/.forgejo/update.json"
@@ -208,6 +209,7 @@ EOF
   RC=$?
   cp "$S/requests" "$S/requests.release" 2>/dev/null
   "$REAL_CURL" -fsS -o "$S/asset.zip" "$SERVER_URL/$REPOSITORY/releases/download/$TAG/$ZIP_NAME" 2>/dev/null || rm -f "$S/asset.zip"
+  "$REAL_CURL" -fsS -o "$S/release.json" "$SERVER_URL/api/v1/repos/$REPOSITORY/releases/1" 2>/dev/null || rm -f "$S/release.json"
   kill "$SERVER_PID" 2>/dev/null
   wait "$SERVER_PID" 2>/dev/null
   SERVER_PID=""
@@ -218,6 +220,14 @@ for l in open(sys.argv[1]):
   return 0
 }
 
+# the release body the forge was given
+rel_body() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"], end="")' "$S/release.json" 2>/dev/null; }
+# the body's first four lines as module-ci.sh writes them for this scenario's asset
+body_head() {
+  printf 'Built by module-release #%s from %s (nikakvo/bootloop-protector@main %s).\nversionCode %s\nsha256 %s  %s\nupdateJson %s' \
+    "$RUN_NUMBER" "$(printf %.12s "$BASE")" "$(printf %.12s "$("$REAL_GIT" -C "$S/src" rev-parse "$BASE^^2")")" "$VC" \
+    "$(sha256sum "$S/asset.zip" | cut -d' ' -f1)" "$ZIP_NAME" "$SERVER_URL/$REPOSITORY/raw/branch/main/.forgejo/update.json"
+}
 zip_prop() { python3 -I -c 'import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read("module.prop").decode(), end="")' "$1" 2>/dev/null; }
 origin_show() { "$REAL_GIT" --git-dir "$S/origin.git" show "main:$1" 2>/dev/null; }
 json_get() { python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" 2>/dev/null; }
@@ -289,6 +299,7 @@ n = zipfile.ZipFile(sys.argv[1]).namelist()
 sys.exit(not n or any(x.startswith(("tests/", ".forgejo/")) for x in n))' "$S/asset.zip"
 check "release: root module.prop untouched without SYNC_ROOT_PROP" bash -c '[ "$1" = "$2" ]' _ "$(origin_show module.prop)" "$(cat "$REPO/module.prop")"
 
+check "release: the body the forge got is its four lines, with the sha256 of the published asset" bash -c '[ -s "$3" ] && [ "$1" = "$2" ]' _ "$(rel_body)" "$(body_head)" "$S/asset.zip"
 check "release: token in no curl or git argv" no_token_in_argv
 check "release: RELEASE_TOKEN, FORGEJO_TOKEN and GITHUB_TOKEN are in the environment of no curl or git call" bash -c 'ls "$1"/curl.* "$1"/git.* >/dev/null 2>&1 && [ ! -e "$1/token-env" ]' _ "$S/log"
 check "release: git clone and the update.json push get the token from the environment" bash -c 'grep -qx clone "$1" && [ "$(grep -cx push "$1")" = 1 ]' _ "$S/log/git-env-auth"
@@ -605,6 +616,17 @@ check "same commit released again, main moved: update.json committed on the move
 check "same commit released again, main moved: zip versionCode above main's update.json ($((MOVED_VC + 1)))" bash -c '[ "$(sed -n "s/^versionCode=//p" <<<"$1")" = "$2" ]' _ "$(zip_prop "$S/asset.zip")" "$((MOVED_VC + 1))"
 check "same commit released again, main moved: update.json versionCode above the earlier one" [ "$(origin_show .forgejo/update.json | json_get versionCode)" = "$((MOVED_VC + 1))" ]
 
+# the changelog section after the last release goes into the body after its four lines, as written: a
+# `$(...)`, quotes, backslashes and a line shaped like the sha256 line stay text and come after the real one
+CL_SEC=$(printf '%s\n' '' '### Fork fixes after v0-ci1' '' "* example \`\$(touch $W/notes-ran)\` \"quoted\" back\\slash & | 'single'" \
+  "sha256 $(printf '0%.0s' $(seq 64))  example.zip" '' '---')
+LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' CL_EXTRA="$CL_SEC" scenario notes-body "" "" ""
+check "release with a changelog section: exits 0" [ "$RC" = 0 ]
+check "release with a changelog section: the four lines, a blank line, then the section as written" bash -c '[ "$1" = "$2" ]' _ "$(rel_body)" "$(body_head)$(printf '\n\n%s' "$(printf '%s\n' "$CL_SEC" | sed -n '/^### Fork fixes after v0-ci1$/,/^\* example/p')")
+sha256 $(printf '0%.0s' $(seq 64))  example.zip"
+check "release with a changelog section: the first sha256 line of the body is the published asset's" bash -c '[ "$(printf "%s\n" "$1" | sed -n "/^sha256 /{p;q}")" = "sha256 $(sha256sum "$2" | cut -d" " -f1)  $3" ]' _ "$(rel_body)" "$S/asset.zip" "$ZIP_NAME"
+check "release with a changelog section: nothing in it ran" [ ! -e "$W/notes-ran" ]
+
 # ---------- every other refusal of the release step ----------
 # before the draft: build outputs that do not hold up, versionCode rules; each stops with its
 # own message, makes no draft and leaves no header file
@@ -772,5 +794,15 @@ nt_none=$(nt_run)
 nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
 check "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---" [ "$nt_got" = "$nt_want" ]
 check "release body: no changelog section after the last release: the body as it was" [ "$nt_none" = "$nt_none_want" ]
+# a section that would take over 60000 characters JSON-escaped (a non-ASCII character takes 6) is cut to at
+# most that, at a whole character, and keeps its start
+python3 -I -c 'import sys; open(sys.argv[1], "w", encoding="utf-8").write("# Changelog\n\n### Fork fixes after 1.0-ci5\n\n* " + "\u00e9" * 20000 + "\n")' "$NTD/CL.md"
+(cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+nt_cut=$(nt_run)
+check "release body: a changelog section over 60000 characters JSON-escaped is cut to at most that, at a whole character" python3 -I -c 'import json, sys
+body = sys.argv[1]; head, sep, notes = body.partition("\n\n")
+full = "### Fork fixes after 1.0-ci5\n\n* " + "\u00e9" * 20000
+n = len(json.dumps(notes)) - 2
+sys.exit(not (sep and 59994 < n <= 60000 and full.startswith(notes)))' "$nt_cut"
 
 exit 0

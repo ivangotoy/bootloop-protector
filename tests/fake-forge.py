@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"id": int(parts[4]), "browser_download_url": f"{base}/{REPO}/releases/download/{tag}/{a['name']}"})
         if len(parts) == 3 and m == "GET":
             r = releases.get(int(parts[2]))
-            return self.reply(200, {"id": r["id"], "draft": r["draft"]}) if r else self.reply(404, {"message": "not found"})
+            return self.reply(200, {"id": r["id"], "draft": r["draft"], "body": r["body"]}) if r else self.reply(404, {"message": "not found"})
         if len(parts) == 3 and m == "PATCH":
             if FAIL == "publish":
                 return self.reply(500, {"message": "forced failure"})
