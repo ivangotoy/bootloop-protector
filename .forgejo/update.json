@@ -1,6 +1,6 @@
 {
-  "version": "v1.7-ci23",
-  "versionCode": 25,
-  "zipUrl": "https://git.digtvbg.com/ivangotoy/bootloop-protector/releases/download/v1.7-ci23/bootloop-protector-v1.7-ci23.zip",
-  "changelog": "https://git.digtvbg.com/ivangotoy/bootloop-protector/raw/commit/6b48274fe5a9179dc2fbcd52945acd9d9bf4f3ab/CHANGELOG.md"
+  "version": "v1.7-ci24",
+  "versionCode": 26,
+  "zipUrl": "https://git.digtvbg.com/ivangotoy/bootloop-protector/releases/download/v1.7-ci24/bootloop-protector-v1.7-ci24.zip",
+  "changelog": "https://git.digtvbg.com/ivangotoy/bootloop-protector/raw/commit/b3c81e04dca3bea8877f511f524bd61d040cfb6b/CHANGELOG.md"
 }
