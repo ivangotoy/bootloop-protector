@@ -320,17 +320,20 @@ async function run(name, answers, body) {
   check('webui trust-now, real bp.sh, no record of this boot: err toast with the refusal', p.toasts.length > 0 && p.toasts[0][0] === 'err' &&
     p.toasts[0][1] === 'No record of what runs in this boot. Reboot, then trust the setup.');
 
-  // the status bar for each state bp.sh status reports
+  // the status bar for each state bp.sh status reports, and its second line; the time left while
+  // learning is an estimate and not checked (null), only the line once that time has passed
   const STATES = [
-    ['gave up', 'gaveup=1\nrescue_items=0\nboot_completed=1\ntrusted=1\n', 'Gave up'],
-    ['rescue waiting', 'gaveup=0\nrescue_items=2\nrescue_time=1700000000\nrescue_level=1\nboot_completed=1\ntrusted=1\n', 'Rescued - 2 items disabled'],
-    ['booting', 'gaveup=0\nrescue_items=0\nboot_completed=\nattempts=2\nmax_attempts=3\ntrusted=1\n', 'Booting…'],
-    ['trusted', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=1\ntrusted_time=1699999000\n', 'Protected'],
-    ['learning', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=0\nuptime=60\ntrust_minutes=10\n', 'Learning your setup'],
+    ['gave up', 'gaveup=1\nrescue_items=0\nboot_completed=1\ntrusted=1\n', 'Gave up', 'the boot problem is not caused by modules'],
+    ['rescue waiting', 'gaveup=0\nrescue_items=2\nrescue_time=1700000000\nrescue_level=1\nboot_completed=1\ntrusted=1\n', 'Rescued - 2 items disabled', 'restore them or keep them disabled below'],
+    ['booting', 'gaveup=0\nrescue_items=0\nboot_completed=\nattempts=2\nmax_attempts=3\ntrusted=1\n', 'Booting…', 'attempt 2 of 3'],
+    ['trusted', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=1\ntrusted_time=1699999000\n', 'Protected', 'setup trusted 16m ago'],
+    ['learning', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=0\nuptime=60\ntrust_minutes=10\n', 'Learning your setup', null],
+    ['learning, trust time passed', 'gaveup=0\nrescue_items=0\nboot_completed=1\ntrusted=0\nuptime=700\ntrust_minutes=10\n', 'Learning your setup', 'trusting soon'],
   ];
-  for (const [what, st, text] of STATES) {
+  for (const [what, st, text, meta] of STATES) {
     p = await run('status-' + what, { status: 'now=1700000000\nversion=v1\n' + st, 'rescue-list': 'module:example_mod\n' }, async (p) => { await p.ctx.loadStatus(); });
     check('webui status ' + what + ': shows ' + text, p.els.statusText.textContent === text);
+    if (meta !== null) check('webui status ' + what + ': second line ' + meta, p.els.statusMeta.textContent === meta);
   }
 
   // a line logged before the clock was set shows "early boot" for its time; so does the rescue box for a
