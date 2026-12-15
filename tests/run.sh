@@ -591,6 +591,17 @@ echo example/build/a > "$DATA/state/fingerprint"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=20 run service.sh
 check "service: a good boot with no build answer keeps the recorded fingerprint" sh -c 'grep -q "Good boot" "$1" && [ "$(cat "$2")" = example/build/a ]' sh "$DATA/bp.log" "$DATA/state/fingerprint"
 
+# a boot that does not complete while getprop answers no build (after an earlier update got its long
+# boot): no system update is told from that (normal boot timeout, no update line, fp-grace kept)
+setup svc-fp-no-answer
+conf BOOT_TIMEOUT 60
+rm -f "$R/fingerprint"
+echo example/build/a > "$DATA/state/fingerprint"
+echo example/build/a > "$DATA/state/fp-grace"
+echo 1 > "$DATA/state/attempts"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service, no build answer: normal boot timeout, no update line, fp-grace kept" sh -c 'grep -q "Boot did not complete in 60s" "$1" && ! grep -q "System update detected" "$1" && [ "$(cat "$2")" = example/build/a ] && grep -q "setprop sys.powerctl reboot" "$3"' sh "$DATA/bp.log" "$DATA/state/fp-grace" "$R/calls"
+
 setup svc-charger
 conf BOOT_TIMEOUT 60
 echo charger > "$R/bootmode"
@@ -1654,6 +1665,7 @@ for c in none refused; do
   rc=$?
   check "restart-systemui, SystemUI $c: says it could not, exits 1" sh -c '[ "$(cat "$1")" = "Could not restart SystemUI (not running or kill refused)" ] && [ "$2" = 1 ]' sh "$R/out" "$rc"
   check "restart-systemui, SystemUI $c: monitor pause unchanged" [ "$(state sysui-ignore)" = 1700000123 ]
+  [ "$c" = none ] && check "restart-systemui, no SystemUI: no restart logged as asked" not has "$DATA/bp.log" "SystemUI restart asked by hand"
 done
 
 # ---------- customize.sh (install and update) ----------
