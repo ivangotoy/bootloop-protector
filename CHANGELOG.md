@@ -13,6 +13,7 @@
 - Help, Log: the EVENTS text named only failures, rescues, good boots, system update and charger mode
   lines; it now says EVENTS keeps every coloured line (also restarts, warnings, restores and a trusted
   setup) and leaves out the plain lines, like the name of each item a rescue switches off
+- Help, Log: the list of what the saved log's report holds left out the kernel version; it names it now
 
 ### Fork changes after v1.7-ci22
 
