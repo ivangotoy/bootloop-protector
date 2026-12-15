@@ -403,10 +403,12 @@ log "published $TAG"
 
 # update.json (and the fork-owned module.prop) in main. A commit that lands on main between the
 # fetch and the push makes the push fail (not a fast-forward) after the release is public: fetch
-# main again and redo the commit on top of it, a bounded number of times
+# main again and redo the commit on top of it, a bounded number of times. A push whose reply was
+# lost may have been applied: main fetched again then names the release already (also after the
+# last push, which gets one more fetch for that)
 UPDATE_TRIES=5
 pushed=0
-for try in $(seq 1 "$UPDATE_TRIES"); do
+for try in $(seq 1 $((UPDATE_TRIES + 1))); do
     git_auth fetch -q origin main
     git checkout -q -B main FETCH_HEAD
     mkdir -p "$(dirname "$UPDATE_JSON_PATH")"
@@ -426,6 +428,12 @@ PY
         sed -i -E "s|^version=.*|version=$(sedq "$VERSION")|; s|^versionCode=.*|versionCode=$VC|; s|^updateJson=.*|updateJson=$(sedq "$UPDATE_URL")|" "$SYNC_ROOT_PROP"
         git add -- "$SYNC_ROOT_PROP"
     fi
+    # nothing to commit: update.json on main is right
+    if git diff --cached --quiet; then
+        log "main names $TAG already (an earlier push was applied, its reply lost)"
+        pushed=1; break
+    fi
+    [ "$try" -le "$UPDATE_TRIES" ] || break
     git commit -q -m "update.json: $VERSION (versionCode $VC)"
     if git_auth push -q origin HEAD:refs/heads/main; then pushed=1; break; fi
     log "push of update.json refused (try $try of $UPDATE_TRIES): main may have moved, fetching it again"

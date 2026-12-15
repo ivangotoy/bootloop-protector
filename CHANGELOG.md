@@ -2,6 +2,12 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes after v1.7-ci23
+
+- Releases (fork build): when the forge took the update.json push but its reply was lost, the redo
+  found main already naming the release and stopped with a failed empty commit and no error line;
+  it now ends there as done
+
 ### Fork changes after v1.7-ci22
 
 - WebUI Log: the lines for the first boot after a system update (longer boot timeout) and for a boot
