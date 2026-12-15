@@ -22,13 +22,16 @@ monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)
 trust_min=$(conf_num TRUST_MINUTES 10 1 120)
 volkey=$(conf_num VOLKEY_RESCUE 1 0 1)
 # the first boot after a system update (a new build fingerprint since the last good boot) may
-# take much longer: its first attempt gets the longest boot timeout; a later attempt (that one
-# failed) and the first boot with no fingerprint recorded yet keep the normal one
+# take much longer: its first attempt gets the longest boot timeout, once per build (a rescue
+# sets the counter back, so the build it was given for is kept in fp-grace); a later attempt
+# and the first boot with no fingerprint recorded yet keep the normal one
 build_fp=$(getprop ro.build.fingerprint 2>/dev/null)
 fp_was=$(state_get fingerprint "")
 if [ -n "$build_fp" ] && [ -n "$fp_was" ] && [ "$build_fp" != "$fp_was" ] &&
+  [ "$(state_get fp-grace "")" != "$build_fp" ] &&
   [ "$(state_num attempts 0)" -le 1 ] && [ "$timeout" -lt 900 ]; then
   timeout=900
+  state_set fp-grace "$build_fp"
   bp_log "System update detected - boot timeout ${timeout}s for this boot"
 fi
 # a boot that started with a rescue waiting for Restore ran without the rescued items:

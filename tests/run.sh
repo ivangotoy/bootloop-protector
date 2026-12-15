@@ -550,6 +550,20 @@ for c in update update-cut second-attempt no-record same; do
   esac
 done
 
+# the long limit is given once per build: after a stuck first attempt a rescue sets the counter
+# back (attempt 1 again, still no good boot), and that boot keeps BOOT_TIMEOUT
+setup svc-fp-after-rescue
+conf BOOT_TIMEOUT 60
+echo example/build/b > "$R/fingerprint"
+echo example/build/a > "$DATA/state/fingerprint"
+echo 1 > "$DATA/state/attempts"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+echo 1 > "$DATA/state/attempts"
+: > "$R/calls"; : > "$R/shutdown.n"; mv "$DATA/bp.log" "$R/bp.log.first"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service, system update: the first attempt got 900 s" has "$R/bp.log.first" "Boot did not complete in 900s"
+check "service, system update: attempt 1 again after a rescue keeps the normal boot timeout" sh -c 'grep -q "Boot did not complete in 60s" "$1" && ! grep -q "System update detected" "$1" && grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls"
+
 setup svc-fp-good
 echo 1 > "$R/boot_completed"
 echo example/build/b > "$R/fingerprint"
