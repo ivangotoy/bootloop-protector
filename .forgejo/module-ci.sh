@@ -65,6 +65,39 @@ jget() { python3 -I -c 'import json,sys;d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=d[int(k)] if k.isdigit() else d[k]
 print(d)' "$1"; }
 pack_paths() { (cd "$WORK" && zip -qr9 -X "$OUT/module.zip" "$@" -x '*/.gitkeep'); }
+# The runner's file commands ($GITHUB_ENV, $GITHUB_PATH, ...) are files at fixed paths that the
+# runner creates mode 0666 before every step and whose lines it then puts into the environment and
+# PATH of every later step, the release step with the token among them. The build user must not
+# write them: fc_lock takes group and other write off before it starts, fc_check (after its
+# processes are killed) fails the step unless each is still the same regular file with the same
+# content, so no later step runs. Nothing to do outside the runner (no such variable).
+FC_FILES=() FC_IDS=()
+fc_id() {
+    local t
+    t="$(stat -c '%d:%i %F %a %s' -- "$1" 2>/dev/null)" || { echo missing; return 0; }
+    case "$t" in *" regular "*) printf '%s %s\n' "$t" "$(sha256sum < "$1" | cut -d' ' -f1)" ;; *) echo "$t" ;; esac
+}
+fc_lock() {
+    local v f s seen
+    for v in GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY \
+        FORGEJO_ENV FORGEJO_PATH FORGEJO_OUTPUT FORGEJO_STATE FORGEJO_STEP_SUMMARY; do
+        f="${!v:-}"; [ -n "$f" ] || continue
+        seen=0; for s in ${FC_FILES[@]+"${FC_FILES[@]}"}; do [ "$s" != "$f" ] || seen=1; done
+        [ "$seen" = 0 ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || die "runner file $v ($f) is not a regular file"
+        s="$(stat -c %a -- "$f")"
+        chmod go-w -- "$f"
+        log "runner file $v: mode $s -> $(stat -c %a -- "$f")"
+        FC_FILES+=("$f"); FC_IDS+=("$(fc_id "$f")")
+    done
+}
+fc_check() {
+    local i
+    for i in ${FC_FILES[@]+"${!FC_FILES[@]}"}; do
+        [ "$(fc_id "${FC_FILES[$i]}")" = "${FC_IDS[$i]}" ] \
+            || die "runner file ${FC_FILES[$i]} was changed while the build user ran: stopping before any later step"
+    done
+}
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
     UPDATE_JSON_PATH=".forgejo/update.json" SYNC_ROOT_PROP="" CHANGELOG_PATH=""
@@ -97,6 +130,7 @@ if [ "$MODE" = build ]; then
     fi
     mkdir -p "$WORK/.ci-home"
     chown -R "$BUILD_UID:$BUILD_UID" "$WORK" "$OUT"
+    fc_lock
     log "building $BASE_SHA as uid $BUILD_UID"
     # The build user gets exactly the variables below. The signing secrets go by environment only,
     # never as argv (an `env -i NAME=value` argv is readable in /proc by other local users): take
@@ -122,6 +156,7 @@ if [ "$MODE" = build ]; then
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
     setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    fc_check
     [ "${build_rc:-0}" = 0 ] || die "build failed"
     # $OUT belongs to the build user: root follows no link in it (a planted link would make
     # root read or overwrite any file) and reads only a file with a single name
@@ -146,11 +181,13 @@ if [ "$MODE" = test ]; then
     [ -f "$WORK/tests/run.sh" ] || die "no tests/run.sh in $WORK"
     TEST_TMP="$(mktemp -d)"
     chown "$BUILD_UID:$BUILD_UID" "$TEST_TMP"
+    fc_lock
     log "testing $WORK as uid $BUILD_UID"
     ( cd "$WORK" && exec env -i PATH="$PATH" HOME="$TEST_TMP" TMPDIR="$TEST_TMP" LANG=C.UTF-8 BP_TEST_SH=bash \
         setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups sh tests/run.sh ) || test_rc=$?
     setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
     rm -rf "$TEST_TMP"
+    fc_check
     [ "${test_rc:-0}" = 0 ] || die "tests failed"
     log "tests passed"
     exit 0

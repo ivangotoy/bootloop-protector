@@ -432,17 +432,28 @@ build_case() {
   local d="$S/b-$1"; OUTLOG="$S/b-$1/log"
   rm -rf "$d"; mkdir -p "$d/work/.forgejo" "$d/v"
   cp "$REPO/.forgejo/module-ci.sh" "$d/work/.forgejo/"
-  printf 'V=%s\nbuild() { %s; }\n%s\n' "$d/v" "$2" "${3:-}" > "$d/work/.forgejo/module-ci.conf"
+  printf 'V=%s\nFC=%s\nbuild() { %s; }\n%s\n' "$d/v" "$d/fc" "$2" "${3:-}" > "$d/work/.forgejo/module-ci.conf"
+  fc_fixture "$d"
   echo precious > "$d/v/file"
   echo "example secret line" > "$d/v/secret"
   ( cd "$d/work" && "$REAL_GIT" init -q && "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m seed ) || bad "build: $1 fixture"
   if [ -n "${BUILD_PREP:-}" ]; then (cd "$d/work" && "$BUILD_PREP" "$d") || bad "build: $1 prep"; fi
   : > "$S/setpriv-kills"
-  (cd "$d" && env -u WORK -u OUT -u BUILD_UID PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
+  (cd "$d" && env -u WORK -u OUT -u BUILD_UID ${FC_ENV[@]+"${FC_ENV[@]}"} PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
     REPOSITORY=example/example_mod BASE_SHA="$("$REAL_GIT" -C "$d/work" rev-parse HEAD)" \
     timeout 60 bash "$d/work/.forgejo/module-ci.sh" build "$d/work") > "$d/log" 2>&1
   RC=$?; D=$d
 }
+# FC=1: the runner's file-command files, as the runner leaves them before a step (empty, mode 0666), in
+# $d/fc and named in the environment like the runner names them (GITHUB_ENV and FORGEJO_ENV the same file)
+fc_fixture() {
+  FC_ENV=()
+  [ -n "${FC:-}" ] || return 0
+  mkdir -p "$1/fc"; : > "$1/fc/envs.txt"; : > "$1/fc/pathcmd.txt"; : > "$1/fc/outputcmd.txt"
+  chmod 666 "$1/fc/envs.txt" "$1/fc/pathcmd.txt" "$1/fc/outputcmd.txt"
+  FC_ENV=("GITHUB_ENV=$1/fc/envs.txt" "FORGEJO_ENV=$1/fc/envs.txt" "GITHUB_PATH=$1/fc/pathcmd.txt" "FORGEJO_PATH=$1/fc/pathcmd.txt" "GITHUB_OUTPUT=$1/fc/outputcmd.txt")
+}
+fc_mode() { stat -c %a "$1/fc/envs.txt" "$1/fc/pathcmd.txt" "$1/fc/outputcmd.txt" 2>/dev/null | tr '\n' ' '; }
 # a failed build: whatever the build user started is killed before the script stops
 build_case failed 'echo "example build failure" >&2; return 1'
 check "build step, failed build: exits non-zero with the build's error" sh -c '[ "$1" != 0 ] && grep -q "example build failure" "$2" && ! grep -q "unbound variable" "$2"' sh "$RC" "$D/log"
@@ -464,6 +475,18 @@ check "build step, .ci-out replaced by a link: the build user's processes are ki
 build_case nozip ':'
 check "build step, no zip: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: build left no .*/module.zip" "$2"' sh "$RC" "$D/log"
 check "build step, no zip: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+# the runner's file-command files: the runner puts their lines into the environment and PATH of every
+# later step (the release step holds the token), so the build user must leave them as they were
+FC=1 build_case fc-clean 'printf x > "$OUT/module.zip"'
+check "build step, runner file-command files: built, each left without group and other write" sh -c '[ "$1" = 0 ] && [ "$2" = "644 644 644 " ]' sh "$RC" "$(fc_mode "$D")"
+check "build step, runner file-command files: the log names each one's mode before and after" sh -c 'grep -q "runner file GITHUB_ENV: mode 666 -> 644" "$1" && grep -q "runner file GITHUB_PATH: mode 666 -> 644" "$1" && grep -q "runner file GITHUB_OUTPUT: mode 666 -> 644" "$1" && ! grep -q "runner file FORGEJO_" "$1"' sh "$D/log"
+FC=1 build_case fc-append 'printf x > "$OUT/module.zip"; echo "BASH_ENV=$V/file" >> "$FC/envs.txt"'
+check "build step, the build adds a line to the runner's env file: refused, names the file" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/envs.txt was changed while the build user ran" "$2"' sh "$RC" "$D/log"
+check "build step, the build adds a line to the runner's env file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+FC=1 build_case fc-replace 'printf x > "$OUT/module.zip"; echo "$V" > "$FC/p.new"; mv "$FC/p.new" "$FC/pathcmd.txt"'
+check "build step, the build puts another file in place of the runner's path file: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/pathcmd.txt was changed" "$2"' sh "$RC" "$D/log"
+FC=1 build_case fc-link 'printf x > "$OUT/module.zip"; ln -sf "$V/file" "$FC/outputcmd.txt"'
+check "build step, the build puts a link in place of the runner's output file: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/outputcmd.txt was changed" "$2"' sh "$RC" "$D/log"
 # upstream has a commit (that would merge cleanly) which main does not hold: the build merges
 # nothing and stops; with that commit merged in main it builds the dispatched commit
 prep_upstream() {
@@ -498,13 +521,14 @@ check "unknown mode: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: unknown mo
 # The same setpriv, env and chown stubs. The tree's tests/run.sh is a fixture that records how it
 # was started and exits with the given code; the caller exports a token that must not reach it.
 test_case() {
-  local d="$S/t-$1"; OUTLOG="$S/t-$1/log"
+  local d="$S/t-$1" fcw="${FCW:-}"; OUTLOG="$S/t-$1/log"
   rm -rf "$d"; mkdir -p "$d/work/tests"
   if [ "$2" != none ]; then
-    printf '#!/bin/sh\n{ echo "pwd=$PWD"; echo "BP_TEST_SH=$BP_TEST_SH"; echo "TMPDIR=$TMPDIR"; echo "HOME=$HOME"; } > ran.log\n[ -d "$TMPDIR" ] && echo tmp-exists >> ran.log\nexit %s\n' "$2" > "$d/work/tests/run.sh"
+    printf '#!/bin/sh\n{ echo "pwd=$PWD"; echo "BP_TEST_SH=$BP_TEST_SH"; echo "TMPDIR=$TMPDIR"; echo "HOME=$HOME"; } > ran.log\n[ -d "$TMPDIR" ] && echo tmp-exists >> ran.log\n%s\nexit %s\n' "${fcw//@FC@/$d/fc}" "$2" > "$d/work/tests/run.sh"
   fi
+  fc_fixture "$d"
   : > "$S/setpriv-kills"; rm -f "$S/build-env"
-  (cd "$d" && env -u WORK -u OUT -u BUILD_UID PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
+  (cd "$d" && env -u WORK -u OUT -u BUILD_UID ${FC_ENV[@]+"${FC_ENV[@]}"} PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
     REPOSITORY=example/example_mod BASE_SHA=0 RELEASE_TOKEN="$TOKEN" EXAMPLE_CALLER_VAR=1 \
     timeout 60 bash "$REPO/.forgejo/module-ci.sh" test "$d/work") > "$d/log" 2>&1
   RC=$?; D=$d
@@ -522,6 +546,11 @@ check "test step, failing suite: exits non-zero and says so" sh -c '[ "$1" != 0 
 check "test step, failing suite: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
 test_case none none
 check "test step, no tests/run.sh: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: no tests/run.sh" "$2"' sh "$RC" "$D/log"
+FC=1 test_case fc-pass 0
+check "test step, runner file-command files: passes, each left without group and other write" sh -c '[ "$1" = 0 ] && [ "$2" = "644 644 644 " ]' sh "$RC" "$(fc_mode "$D")"
+FC=1 FCW='echo PATH=/example >> @FC@/pathcmd.txt' test_case fc-write 0
+check "test step, the suite adds a line to the runner's path file: refused, names the file" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/pathcmd.txt was changed while the build user ran" "$2"' sh "$RC" "$D/log"
+check "test step, the suite adds a line to the runner's path file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
 
 # ---------- versionCode above the last published release ----------
 # update.json at the dispatched commit already holds what offset alone would give
