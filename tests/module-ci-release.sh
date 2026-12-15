@@ -445,11 +445,13 @@ build_case() {
   RC=$?; D=$d
 }
 # FC=1: the runner's file-command files, as the runner leaves them before a step (empty, mode 0666), in
-# $d/fc and named in the environment like the runner names them (GITHUB_ENV and FORGEJO_ENV the same file)
+# $d/fc and named in the environment like the runner names them (GITHUB_ENV and FORGEJO_ENV the same file);
+# FC_PRE: a line the env file already holds
 fc_fixture() {
   FC_ENV=()
   [ -n "${FC:-}" ] || return 0
   mkdir -p "$1/fc"; : > "$1/fc/envs.txt"; : > "$1/fc/pathcmd.txt"; : > "$1/fc/outputcmd.txt"
+  [ -z "${FC_PRE:-}" ] || printf '%s\n' "$FC_PRE" > "$1/fc/envs.txt"
   chmod 666 "$1/fc/envs.txt" "$1/fc/pathcmd.txt" "$1/fc/outputcmd.txt"
   FC_ENV=("GITHUB_ENV=$1/fc/envs.txt" "FORGEJO_ENV=$1/fc/envs.txt" "GITHUB_PATH=$1/fc/pathcmd.txt" "FORGEJO_PATH=$1/fc/pathcmd.txt" "GITHUB_OUTPUT=$1/fc/outputcmd.txt")
 }
@@ -485,6 +487,8 @@ check "build step, the build adds a line to the runner's env file: refused, name
 check "build step, the build adds a line to the runner's env file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
 FC=1 build_case fc-replace 'printf x > "$OUT/module.zip"; echo "$V" > "$FC/p.new"; mv "$FC/p.new" "$FC/pathcmd.txt"'
 check "build step, the build puts another file in place of the runner's path file: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/pathcmd.txt was changed" "$2"' sh "$RC" "$D/log"
+FC=1 FC_PRE=EXAMPLE=1 build_case fc-same-size 'printf x > "$OUT/module.zip"; printf "BASH_ENV=\n" > "$FC/envs.txt"'
+check "build step, the build rewrites the runner's env file in place, same size: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/envs.txt was changed" "$2"' sh "$RC" "$D/log"
 FC=1 build_case fc-link 'printf x > "$OUT/module.zip"; ln -sf "$V/file" "$FC/outputcmd.txt"'
 check "build step, the build puts a link in place of the runner's output file: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/outputcmd.txt was changed" "$2"' sh "$RC" "$D/log"
 # upstream has a commit (that would merge cleanly) which main does not hold: the build merges
