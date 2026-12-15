@@ -1660,6 +1660,18 @@ check "install, update: a missing setting is added with its comment" sh -c '[ "$
 check "install, update: names the new setting only" sh -c '[ "$(grep "^- New setting" "$1")" = "- New setting: VOLKEY_RESCUE" ]' sh "$R/out"
 check "install, update: allow list kept, not created again" sh -c 'cmp -s "$1" "$2" && ! grep -q "^- Created" "$3"' sh "$R/allowed.before" "$DATA/allowed-modules.txt" "$R/out"
 check "install, TRUST_MINUTES=30: trusted after 30 minutes" hasx "$R/out" "  It becomes trusted after 30 minutes without problems."
+
+# an update over a trusted setup keeps it: the installer says so instead of "learns your setup"
+setup fork-install-update-trusted
+echo "module:example_mod 1|v1" > "$DATA/state/baseline"
+cp "$DATA/state/baseline" "$R/baseline.before"
+run_install
+check "install, update with a trusted setup: says setup and settings are kept" hasx "$R/out" "- Your trusted setup and settings are kept."
+check "install, update with a trusted setup: no learning lines, setup unchanged" sh -c '! grep -q "learns your setup" "$1" && ! grep -q "It becomes trusted" "$1" && cmp -s "$2" "$3"' sh "$R/out" "$R/baseline.before" "$DATA/state/baseline"
+setup fork-install-update-empty-trust
+: > "$DATA/state/baseline"
+run_install
+check "install, update with an empty trusted setup: learns the setup" sh -c 'grep -qx -- "- After the next boot the module learns your setup." "$1" && ! grep -q "are kept" "$1"' sh "$R/out"
 for v in x 0 121; do
   setup "fork-install-trust-$v"
   conf TRUST_MINUTES "$v"

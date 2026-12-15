@@ -10,6 +10,8 @@
 - The first boot after a system update (an Android build other than the one of the last good boot) may
   take much longer: its first attempt gets a boot timeout of 900 s on its own; a later attempt, and a
   boot with the same build, keep the Boot timeout setting. The build is recorded at every good boot
+- Installing an update over a trusted setup says "Your trusted setup and settings are kept." instead of
+  "After the next boot the module learns your setup.", which read as if protection started over
 
 ### Fork changes
 
