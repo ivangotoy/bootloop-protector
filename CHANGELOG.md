@@ -10,6 +10,9 @@
 - Releases (fork build): a fetch of main that fails while update.json is committed after the release was
   published stops with an error line saying the release is published and update.json may not name it;
   before, the run ended with git's own message only
+- Help, Log: the EVENTS text named only failures, rescues, good boots, system update and charger mode
+  lines; it now says EVENTS keeps every coloured line (also restarts, warnings, restores and a trusted
+  setup) and leaves out the plain lines, like the name of each item a rescue switches off
 
 ### Fork changes after v1.7-ci22
 
