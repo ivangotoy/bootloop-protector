@@ -256,6 +256,7 @@ async function run(name, answers, body) {
     ['restartUi', 'restart-systemui', 'SystemUI restarted.'],
     ['disableAll', 'disable-all', 'Disabled 3 item(s). Reboot to apply.'],
     ['enableAll', 'enable-all', 'Enabled 1 module(s). Reboot to apply.'],
+    ['trustNow', 'trust-now', 'Current setup is now trusted.'],
   ];
   for (const [fn, cmd, done] of ACTIONS) {
     for (const [what, ans, type] of [['done', done, 'ok'], ['shell error', "sh: can't open '/data/adb/modules/bootloop-protector/bp.sh'", 'err'], ['empty answer', '', 'err']]) {
@@ -265,6 +266,18 @@ async function run(name, answers, body) {
       });
       check('webui ' + cmd + ', ' + what + ': ' + type + ' toast', p.toasts.length > 0 && p.toasts[0][0] === type && p.toasts[0][1] === (ans || 'No answer'));
     }
+  }
+
+  // Trust now: trusted with items left out is done too; a refusal or a failed write shows as an error
+  for (const [what, ans, type] of [
+    ['items left out', 'Current setup is now trusted, except 1 item(s) switched on or changed since the boot: they did not run yet and stay new.', 'ok'],
+    ['rescue waiting', 'A rescue is waiting for Restore. Restore first, then trust the setup.', 'err'],
+    ['write fails', 'Could not write the trusted setup', 'err']]) {
+    p = await run('trustNow-' + what, { 'trust-now': ans, status: STATUS, modules: '', scripts: '' }, async (p) => {
+      const b = el('btn'); b.classList.add('arm'); b._label = '';
+      await p.ctx.trustNow(b);
+    });
+    check('webui trust-now, ' + what + ': ' + type + ' toast', p.toasts.length > 0 && p.toasts[0][0] === type && p.toasts[0][1] === ans);
   }
 
   // Restart SystemUI with the answer of the real bp.sh (on a fake /data whose pidof names PID, or
@@ -296,6 +309,16 @@ async function run(name, answers, body) {
   }
   check('webui restart SystemUI, real bp.sh, SystemUI running: SystemUI stopped',
     (await Promise.race([uiEnd, new Promise((r) => setTimeout(() => r('alive'), 2000))])) === 'SIGTERM');
+
+  // Trust now with the answer of the real bp.sh on a fake /data with no record of this boot: its refusal
+  // shows as an error
+  const trustAns = realBp(['trust-now'], 0);
+  p = await run('trust-real-no-record', { 'trust-now': trustAns, status: STATUS, modules: '', scripts: '' }, async (p) => {
+    const b = el('btn'); b.classList.add('arm'); b._label = '';
+    await p.ctx.trustNow(b);
+  });
+  check('webui trust-now, real bp.sh, no record of this boot: err toast with the refusal', p.toasts.length > 0 && p.toasts[0][0] === 'err' &&
+    p.toasts[0][1] === 'No record of what runs in this boot. Reboot, then trust the setup.');
 
   // the status bar for each state bp.sh status reports
   const STATES = [
