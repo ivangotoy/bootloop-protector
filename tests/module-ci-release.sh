@@ -72,6 +72,12 @@ if [ "\$1" = push ] && [ -n "\${MCI_PUSH_LOST:-}" ] && [ "\$(cat "\$MCI_PUSH_LOS
   echo "example: the reply to the push was lost" >&2
   exit 1
 fi
+# MCI_FETCH_FAIL (a file holding a count N): every fetch takes the count down by one; the fetch that
+# takes it to 0 (the Nth) fails without reaching origin
+if [ "\$1" = fetch ] && [ -n "\${MCI_FETCH_FAIL:-}" ] && [ "\$(cat "\$MCI_FETCH_FAIL")" -gt 0 ]; then
+  echo \$((\$(cat "\$MCI_FETCH_FAIL") - 1)) > "\$MCI_FETCH_FAIL"
+  if [ "\$(cat "\$MCI_FETCH_FAIL")" = 0 ]; then echo "example: fetch failed" >&2; exit 1; fi
+fi
 exec "$REAL_GIT" "\$@"
 EOF
 chmod 755 "$W/bin/curl" "$W/bin/git"
@@ -205,6 +211,8 @@ EOF
   fi
   # PUSH_LOST=N: the Nth push of the release reaches origin, and its reply is lost
   [ -n "${PUSH_LOST:-}" ] && echo "$PUSH_LOST" > "$S/pushlost"
+  # FETCH_FAIL=N: the Nth fetch of the release fails
+  [ -n "${FETCH_FAIL:-}" ] && echo "$FETCH_FAIL" > "$S/fetchfail"
 
   rm -f "$S/port"
   FAKE_FORGE_FAIL="$4" python3 -I "$REPO/tests/fake-forge.py" "$S/port" "$S/requests" "$S/origin.git" "$REPOSITORY" &
@@ -215,7 +223,7 @@ EOF
   printf '[url "file://%s/origin.git"]\n\tinsteadOf = %s/%s.git\n' "$S" "$SERVER_URL" "$REPOSITORY" >> "$GIT_CONFIG_GLOBAL"
 
   (cd "$S" && GIT_ALLOW_PROTOCOL=file PATH="${RUN_PATH:+$RUN_PATH:}$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL="$SERVER_URL" \
-    REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" UNZIP_FAULT="${UNZIP_FAULT:-}" MCI_RACE="${RACE:+$S/race}" MCI_PUSH_LOST="${PUSH_LOST:+$S/pushlost}" \
+    REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" UNZIP_FAULT="${UNZIP_FAULT:-}" MCI_RACE="${RACE:+$S/race}" MCI_PUSH_LOST="${PUSH_LOST:+$S/pushlost}" MCI_FETCH_FAIL="${FETCH_FAIL:+$S/fetchfail}" \
     bash "$REPO/.forgejo/module-ci.sh" release "$S/src") > "$S/out" 2>&1
   RC=$?
   cp "$S/requests" "$S/requests.release" 2>/dev/null
@@ -754,6 +762,11 @@ RACE=4 PUSH_LOST=5 scenario push-lost-last "" "" ""
 check "last update.json push applied, its reply lost: exits 0, not refused" bash -c '[ "$1" = 0 ] && ! grep -q "^ERROR: " "$2"' _ "$RC" "$S/out"
 check "last update.json push applied, its reply lost: update.json names the release, on top of the 4th other commit" bash -c '[ "$("$1" --git-dir "$2" log -1 --format=%s main^)" = "example foreign commit 4" ] && [ "$("$1" --git-dir "$2" log -1 --format=%s main)" = "$3" ]' _ "$REAL_GIT" "$S/origin.git" "update.json: $TAG (versionCode $VC)"
 check "last update.json push applied, its reply lost: 5 pushes, main fetched once more (6 fetches)" bash -c '[ "$(grep -cx push "$1")" = 5 ] && [ "$(grep -cx fetch "$1")" = 6 ]' _ "$S/log/git-env-auth"
+# the fetch of main fails in the redo (after the first push was refused): the run stops with an error
+# line that says the release is published
+RACE=1 FETCH_FAIL=2 scenario fetch-fail "" "" ""
+check "fetch of main fails in the update.json redo: says why, names the published release" died "fetch of main failed: $TAG is published, .forgejo/update.json on main may not name it"
+check "fetch of main fails in the update.json redo: release kept, no update.json commit" bash -c 'grep -qx "PATCH $1/releases/1 auth" "$2" && ! grep -q "^DELETE " "$2" && [ "$("$3" --git-dir "$4" log -1 --format=%s main)" = "example foreign commit 1" ]' _ "$A" "$S/calls" "$REAL_GIT" "$S/origin.git"
 RUN_PATH=$W/nosleep scenario stale-raw "" "" stale-raw
 check "update URL keeps the old versionCode: says why" died "$SERVER_URL/$REPOSITORY/raw/branch/main/.forgejo/update.json answers versionCode '0', expected $VC"
 check "update URL keeps the old versionCode: asked 5 times" [ "$(grep -c "^GET /$REPOSITORY/raw/branch/main/.forgejo/update.json anon$" "$S/calls")" = 5 ]

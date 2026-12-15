@@ -7,6 +7,9 @@
 - Releases (fork build): when the forge took the update.json push but its reply was lost, the redo
   found main already naming the release and stopped with a failed empty commit and no error line;
   it now ends there as done
+- Releases (fork build): a fetch of main that fails while update.json is committed after the release was
+  published stops with an error line saying the release is published and update.json may not name it;
+  before, the run ended with git's own message only
 
 ### Fork changes after v1.7-ci22
 

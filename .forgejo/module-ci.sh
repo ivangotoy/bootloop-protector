@@ -411,7 +411,7 @@ log "published $TAG"
 UPDATE_TRIES=5
 pushed=0
 for try in $(seq 1 $((UPDATE_TRIES + 1))); do
-    git_auth fetch -q origin main
+    git_auth fetch -q origin main || die "fetch of main failed: $TAG is published, $UPDATE_JSON_PATH on main may not name it"
     git checkout -q -B main FETCH_HEAD
     mkdir -p "$(dirname "$UPDATE_JSON_PATH")"
     python3 -I - "$UPDATE_JSON_PATH" "$VERSION" "$VC" "$ZIP_URL" "$CHANGELOG_URL" <<'PY'
