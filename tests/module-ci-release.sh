@@ -315,6 +315,7 @@ check "release: token in no curl or git argv" no_token_in_argv
 check "release: RELEASE_TOKEN, FORGEJO_TOKEN and GITHUB_TOKEN are in the environment of no curl or git call" bash -c 'ls "$1"/curl.* "$1"/git.* >/dev/null 2>&1 && [ ! -e "$1/token-env" ]' _ "$S/log"
 check "release: git clone and the update.json push get the token from the environment" bash -c 'grep -qx clone "$1" && [ "$(grep -cx push "$1")" = 1 ]' _ "$S/log/git-env-auth"
 check "release: header file removed after success" tmp_empty
+check "release: main has no update.json yet: no python3 traceback in the log" not grep -q "^Traceback " "$S/out"
 check "release: every curl call has --connect-timeout 30 --max-time 600" curl_timeouts
 check "release: --retry on GET API calls only, never POST/PATCH/DELETE" retry_reads_only
 

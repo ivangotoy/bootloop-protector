@@ -357,6 +357,8 @@ BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha25
 notes() {
     local prev
     [ -n "$CHANGELOG_PATH" ] || return 0
+    # no update.json on main yet (the first release): no last release, and python3 gets no empty input
+    git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null || return 0
     prev="$(git show "HEAD:$UPDATE_JSON_PATH" 2>/dev/null | python3 -I -c 'import json,sys
 d=json.load(sys.stdin); v=d.get("version") if isinstance(d,dict) else None
 print(v if isinstance(v,str) else "")')" || return 0
