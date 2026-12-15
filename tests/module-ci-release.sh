@@ -57,6 +57,12 @@ while [ "\$i" -lt "\${GIT_CONFIG_COUNT:-0}" ]; do
   [ "\$k" = http.extraHeader ] && echo "\$1" >> "\$MCI_LOG/git-env-auth"
   i=\$((i + 1))
 done
+# MCI_RACE (a file holding a count): while the count is above 0, another commit lands on origin's main
+# right before the push (the push then is no fast-forward), and the count goes down by one
+if [ "\$1" = push ] && [ -n "\${MCI_RACE:-}" ] && [ "\$(cat "\$MCI_RACE")" -gt 0 ]; then
+  echo \$((\$(cat "\$MCI_RACE") - 1)) > "\$MCI_RACE"
+  sh "\$MCI_RACE.sh" || exit 1
+fi
 exec "$REAL_GIT" "\$@"
 EOF
 chmod 755 "$W/bin/curl" "$W/bin/git"
@@ -170,6 +176,24 @@ PY
     chmod 755 "$S/origin.git/hooks/pre-receive"
   fi
 
+  # RACE=N: before each of the first N pushes of the release, a commit of someone else lands on main
+  if [ -n "${RACE:-}" ]; then
+    echo "$RACE" > "$S/race"
+    cat > "$S/race.sh" <<EOF
+#!/bin/sh
+set -e
+unset GIT_DIR GIT_WORK_TREE GIT_CONFIG_COUNT
+n=\$((\$(cat "$S/race.n" 2>/dev/null || echo 0) + 1)); echo "\$n" > "$S/race.n"
+g() { "$REAL_GIT" --git-dir "$S/origin.git" "\$@"; }
+blob=\$(echo "example foreign \$n" | g hash-object -w --stdin)
+export GIT_INDEX_FILE="$S/race.idx"
+g read-tree main
+g update-index --add --cacheinfo "100644,\$blob,example-foreign.txt"
+c=\$(g commit-tree -p main -m "example foreign commit \$n" "\$(g write-tree)")
+g update-ref refs/heads/main "\$c"
+EOF
+  fi
+
   rm -f "$S/port"
   FAKE_FORGE_FAIL="$4" python3 -I "$REPO/tests/fake-forge.py" "$S/port" "$S/requests" "$S/origin.git" "$REPOSITORY" &
   SERVER_PID=$!
@@ -179,7 +203,7 @@ PY
   printf '[url "file://%s/origin.git"]\n\tinsteadOf = %s/%s.git\n' "$S" "$SERVER_URL" "$REPOSITORY" >> "$GIT_CONFIG_GLOBAL"
 
   (cd "$S" && GIT_ALLOW_PROTOCOL=file PATH="${RUN_PATH:+$RUN_PATH:}$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL="$SERVER_URL" \
-    REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" UNZIP_FAULT="${UNZIP_FAULT:-}" \
+    REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" UNZIP_FAULT="${UNZIP_FAULT:-}" MCI_RACE="${RACE:+$S/race}" \
     bash "$REPO/.forgejo/module-ci.sh" release "$S/src") > "$S/out" 2>&1
   RC=$?
   cp "$S/requests" "$S/requests.release" 2>/dev/null
@@ -666,6 +690,21 @@ check "update.json push refused: says why" died "push of update.json failed"
 check "update.json push refused: release kept" kept_published
 check "update.json push refused: main not moved" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main 2>/dev/null)" = "$BASE" ]
 check "update.json push refused: header file removed" tmp_empty
+# a commit lands on main between the fetch of main and the push of update.json: the release fetches
+# main again and commits update.json on top of it; when main keeps moving it stops after 5 tries
+RACE=1 scenario race-once "" "" ""
+check "main moved before the update.json push: exits 0" [ "$RC" = 0 ]
+check "main moved before the update.json push: update.json names the release" [ "$(origin_show .forgejo/update.json | json_get versionCode)" = "$VC" ]
+check "main moved before the update.json push: committed on top of the other commit, which stays" bash -c '[ "$("$1" --git-dir "$2" log -1 --format=%s main^)" = "example foreign commit 1" ] && [ "$("$1" --git-dir "$2" show main:example-foreign.txt)" = "example foreign 1" ]' _ "$REAL_GIT" "$S/origin.git"
+check "main moved before the update.json push: update.json commit message" update_committed
+check "main moved before the update.json push: main fetched and pushed again (2 fetches, 2 pushes)" bash -c '[ "$(grep -cx fetch "$1")" = 2 ] && [ "$(grep -cx push "$1")" = 2 ]' _ "$S/log/git-env-auth"
+check "main moved before the update.json push: logged" grep -qF "push of update.json refused (try 1 of 5)" "$S/out"
+RACE=99 scenario race-always "" "" ""
+check "main moves before every update.json push: refused after 5 tries, says why" died "push of update.json failed 5 times: $TAG is published"
+check "main moves before every update.json push: 5 pushes" [ "$(grep -cx push "$S/log/git-env-auth")" = 5 ]
+check "main moves before every update.json push: release kept" kept_published
+check "main moves before every update.json push: main is the other commits' (no update.json commit)" bash -c '[ "$("$1" --git-dir "$2" log -1 --format=%s main)" = "example foreign commit 5" ]' _ "$REAL_GIT" "$S/origin.git"
+check "main moves before every update.json push: header file removed" tmp_empty
 RUN_PATH=$W/nosleep scenario stale-raw "" "" stale-raw
 check "update URL keeps the old versionCode: says why" died "$SERVER_URL/$REPOSITORY/raw/branch/main/.forgejo/update.json answers versionCode '0', expected $VC"
 check "update URL keeps the old versionCode: asked 5 times" [ "$(grep -c "^GET /$REPOSITORY/raw/branch/main/.forgejo/update.json anon$" "$S/calls")" = 5 ]
