@@ -2,6 +2,12 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes after v1.7-ci22
+
+- WebUI Log: the lines for the first boot after a system update (longer boot timeout) and for a boot
+  in charger mode are shown in amber and stay visible under EVENTS; before, they had no colour and
+  EVENTS hid them
+
 ### Fork changes after v1.7-ci21
 
 - A boot in charger mode (charging while the phone is switched off), which on some phones runs the

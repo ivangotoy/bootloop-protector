@@ -211,6 +211,9 @@ async function run(name, answers, body) {
     ['bad', '[post-fs-data] RESCUE level 1 - reason: example'],
     ['bad', '[service] It is not caused by modules or scripts - no more reboots until a good boot.'],
     ['good', '[service] Good boot'],
+    ['warn', '[service] System update detected - boot timeout 900s for this boot'],
+    ['warn', '[post-fs-data] Charger mode (phone switched off) - boot not counted'],
+    ['warn', '[service] Charger mode (phone switched off) - not watching this boot'],
   ];
   p = await run('log-colours', { log: LINES.map((x) => '2026-01-01 10:00:00 ' + x[1]).join('\n') + '\n' }, async (p) => { await p.ctx.loadLog(); });
   const body = String((p.els.logBody || {}).innerHTML);
@@ -218,6 +221,13 @@ async function run(name, answers, body) {
     const text = line.slice(line.indexOf(']') + 1);
     check('webui log line coloured ' + cls + ':' + text, body.includes('<span class="log-line ' + cls + '"><span class="ts">01-01 10:00:00 ' + line.slice(1, line.indexOf(']')) + '</span>' + text + '</span>'));
   }
+
+  // EVENTS keeps only the bad, warn and good lines: the system update and charger mode lines stay
+  const EVENT_LINES = LINES.slice(-3).map((x) => x[1]);
+  p = await run('log-events', { log: ['[service] boot started', ...EVENT_LINES].map((l) => '2026-01-01 10:00:00 ' + l).join('\n') + '\n' }, async (p) => { await p.ctx.loadLog(); p.ctx.setFilter('events'); });
+  const ev = String((p.els.logBody || {}).innerHTML);
+  for (const line of EVENT_LINES) check('webui log EVENTS keeps:' + line.slice(line.indexOf(']') + 1), ev.includes(line.slice(line.indexOf(']') + 1) + '</span>'));
+  check('webui log EVENTS drops a boot started line', !ev.includes(' boot started</span>'));
 
   // one rescued item: drawn as a button that asks for restore-item with the quoted list line; the
   // answer decides the toast colour
