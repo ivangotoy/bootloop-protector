@@ -165,7 +165,7 @@
   <div class="tw"><table>
     <tr class="th-row"><th>problem</th><th>how it is caught</th></tr>
     <tr><td>Boot loop</td><td>The phone restarts before the boot finishes. Every boot is counted; after 3 failed boots in a row (setting) the 4th boot starts a rescue.</td></tr>
-    <tr><td>Stuck boot</td><td>The boot animation never ends. After the boot timeout (180 s) the phone is rebooted and the boot counts as failed.</td></tr>
+    <tr><td>Stuck boot</td><td>The boot animation never ends. After the boot timeout (180 s) the phone is rebooted and the boot counts as failed. The first boot after a system update (a new Android build) may take much longer: its first attempt gets 900 s on its own.</td></tr>
     <tr><td>Zygote crash loop</td><td>The boot animation starts over without a real reboot. 4 zygote restarts during boot start a rescue at once.</td></tr>
     <tr><td>Soft reboot loop</td><td>After the boot, zygote restarts 4 times within 5 minutes. A single soft reboot (done by hand or by an app) is normal and only gives SystemUI 90 s to come back.</td></tr>
     <tr><td>SystemUI failure</td><td>SystemUI restarts 3 times within 60 s, or stays down for 30 s. Can be switched off.</td></tr>
@@ -269,7 +269,7 @@
   <div class="tw"><table class="multi">
     <tr class="th-row"><th>setting</th><th>default</th><th>meaning</th></tr>
     <tr><td>Failed boots before a rescue</td><td data-label="default">3</td><td data-label="meaning">Boots in a row that did not finish. Lower reacts faster, higher forgives a random reboot.</td></tr>
-    <tr><td>Boot timeout</td><td data-label="default">180 s</td><td data-label="meaning">A boot slower than this counts as failed. Keep it well above your normal boot time.</td></tr>
+    <tr><td>Boot timeout</td><td data-label="default">180 s</td><td data-label="meaning">A boot slower than this counts as failed. Keep it well above your normal boot time. The first attempt after a system update gets 900 s on its own.</td></tr>
     <tr><td>Zygote restarts = loop</td><td data-label="default">4</td><td data-label="meaning">During boot, or soft reboots within 5 minutes after it.</td></tr>
     <tr><td>Minutes until trusted</td><td data-label="default">10</td><td data-label="meaning">How long a new setup must run cleanly before it is trusted.</td></tr>
     <tr><td>SystemUI monitor</td><td data-label="default">on</td><td data-label="meaning">Rescue when SystemUI crash loops or stays down.</td></tr>
@@ -314,7 +314,7 @@
     <tr><td>allowed-modules.txt</td><td>modules set to Never disable</td></tr>
     <tr><td>allowed-scripts.txt</td><td>scripts set to Never disable</td></tr>
     <tr><td>bp.log</td><td>log, rotated at 512 KB (bp.log.old)</td></tr>
-    <tr><td>state/</td><td>boot counter, trusted setup, rescue records</td></tr>
+    <tr><td>state/</td><td>boot counter, trusted setup, rescue records, Android build of the last good boot</td></tr>
   </table></div>
 </div>
 

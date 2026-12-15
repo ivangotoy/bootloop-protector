@@ -7,6 +7,9 @@
 - A boot in charger mode (charging while the phone is switched off), which on some phones runs the
   module's boot scripts and never completes, is no longer counted as a failed boot and is not watched;
   before, charging a switched-off phone a few times could start a rescue on the next real boot
+- The first boot after a system update (an Android build other than the one of the last good boot) may
+  take much longer: its first attempt gets a boot timeout of 900 s on its own; a later attempt, and a
+  boot with the same build, keep the Boot timeout setting. The build is recorded at every good boot
 
 ### Fork changes
 

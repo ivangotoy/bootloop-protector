@@ -89,6 +89,8 @@ case "$1" in
   init.svc.zygote) if [ -f "$STUB_R/zygote.svc" ]; then cat "$STUB_R/zygote.svc"; else echo running; fi ;;
   # boot mode (charger = charging while switched off) from $STUB_R/bootmode, none when it is missing
   ro.bootmode) cat "$STUB_R/bootmode" 2>/dev/null ;;
+  # build fingerprint from $STUB_R/fingerprint, none when it is missing
+  ro.build.fingerprint) cat "$STUB_R/fingerprint" 2>/dev/null ;;
 esac
 exit 0
 EOF
@@ -519,6 +521,41 @@ conf BOOT_TIMEOUT 60
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
 check "service: stuck boot is rebooted" rebooted
 check "service: stuck boot logged" has "$DATA/bp.log" "Boot did not complete in 60s"
+
+# first boot after a system update: a fingerprint other than the one of the last good boot gives
+# the first attempt 900 s; a second attempt, no recorded fingerprint or the same one keep BOOT_TIMEOUT
+for c in update update-cut second-attempt no-record same; do
+  setup "svc-fp-$c"
+  conf BOOT_TIMEOUT 60
+  echo example/build/b > "$R/fingerprint"
+  echo example/build/a > "$DATA/state/fingerprint"
+  echo 1 > "$DATA/state/attempts"
+  n=100
+  case $c in
+    update-cut) n=60 ;;
+    second-attempt) echo 2 > "$DATA/state/attempts" ;;
+    no-record) rm "$DATA/state/fingerprint" ;;
+    same) echo example/build/b > "$DATA/state/fingerprint" ;;
+  esac
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=$n run service.sh
+  case $c in
+    update)
+      check "service, system update: first attempt logged with 900 s" has "$DATA/bp.log" "System update detected - boot timeout 900s for this boot"
+      check "service, system update: stuck first attempt rebooted after 900 s, not 60 s" sh -c 'grep -q "Boot did not complete in 900s" "$1" && ! grep -q "Boot did not complete in 60s" "$1" && grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls"
+      check "service, system update: a failed boot records no fingerprint" [ "$(state fingerprint)" = example/build/a ] ;;
+    update-cut)
+      check "service, system update: not rebooted at 600 s of the first attempt" sh -c '! grep -q "Boot did not complete" "$1" && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls" ;;
+    *)
+      check "service, fingerprint $c: normal boot timeout" sh -c 'grep -q "Boot did not complete in 60s" "$1" && ! grep -q "System update detected" "$1" && grep -q "setprop sys.powerctl reboot" "$2"' sh "$DATA/bp.log" "$R/calls" ;;
+  esac
+done
+
+setup svc-fp-good
+echo 1 > "$R/boot_completed"
+echo example/build/b > "$R/fingerprint"
+echo example/build/a > "$DATA/state/fingerprint"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=20 run service.sh
+check "service: a good boot records the build fingerprint" sh -c 'grep -q "Good boot" "$1" && [ "$(cat "$2")" = example/build/b ]' sh "$DATA/bp.log" "$DATA/state/fingerprint"
 
 setup svc-charger
 conf BOOT_TIMEOUT 60

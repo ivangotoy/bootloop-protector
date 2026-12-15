@@ -21,6 +21,16 @@ zmax=$(conf_num ZYGOTE_MAX_RESTARTS 4 2 20)
 monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)
 trust_min=$(conf_num TRUST_MINUTES 10 1 120)
 volkey=$(conf_num VOLKEY_RESCUE 1 0 1)
+# the first boot after a system update (a new build fingerprint since the last good boot) may
+# take much longer: its first attempt gets the longest boot timeout; a later attempt (that one
+# failed) and the first boot with no fingerprint recorded yet keep the normal one
+build_fp=$(getprop ro.build.fingerprint 2>/dev/null)
+fp_was=$(state_get fingerprint "")
+if [ -n "$build_fp" ] && [ -n "$fp_was" ] && [ "$build_fp" != "$fp_was" ] &&
+  [ "$(state_num attempts 0)" -le 1 ] && [ "$timeout" -lt 900 ]; then
+  timeout=900
+  bp_log "System update detected - boot timeout ${timeout}s for this boot"
+fi
 # a boot that started with a rescue waiting for Restore ran without the rescued items:
 # its setup is not trusted, also when the rescue is closed during the boot
 rescue_waiting=0
@@ -171,6 +181,8 @@ done
 state_set attempts 0
 state_set level 0
 rm -f "$BP_STATE/gaveup"
+# the build this good boot ran (the next system update is told by it)
+[ -n "$build_fp" ] && state_set fingerprint "$build_fp"
 # a rescue made during this boot also counts: the snapshot lacks what it switched off
 [ -s "$BP_STATE/rescue.list" ] && rescue_waiting=1
 take_snapshot "$BP_STATE/candidate"

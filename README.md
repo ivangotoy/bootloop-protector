@@ -36,7 +36,7 @@ It needs no internet, no other module and no build tools. It is pure shell plus 
 | Problem | How it is caught |
 |---|---|
 | **Boot loop** | The phone restarts before the boot finishes. After 3 failed boots in a row the next boot starts a rescue. |
-| **Stuck boot** | The boot animation never ends. After 180 s the phone is rebooted and the boot counts as failed. |
+| **Stuck boot** | The boot animation never ends. After 180 s the phone is rebooted and the boot counts as failed. The first boot after a system update (a new Android build) may take much longer: its first attempt gets 900 s on its own. |
 | **Zygote crash loop** | The boot animation starts over without a real reboot. 4 zygote restarts during boot start a rescue at once. |
 | **Soft reboot loop** | After the boot, zygote restarts 4 times within 5 minutes. A single soft reboot is normal and ignored. |
 | **SystemUI failure** | SystemUI restarts 3 times within 60 s, or stays down for 30 s. Can be switched off. |
@@ -132,7 +132,7 @@ uninstall: tap Restore first, or the rescued modules and scripts stay off.
 | `allowed-modules.txt` | modules set to Never disable |
 | `allowed-scripts.txt` | scripts set to Never disable |
 | `bp.log` | log, rotated at 512 KB |
-| `state/` | boot counter, trusted setup, rescue records |
+| `state/` | boot counter, trusted setup, rescue records, Android build of the last good boot |
 
 ## Commands
 
