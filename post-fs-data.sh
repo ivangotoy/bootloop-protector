@@ -8,6 +8,13 @@ MODDIR=${0%/*}
 BP_STAGE=post-fs-data
 . "$MODDIR/common.sh"
 
+# Charging while switched off can run this stage on some phones, and such a boot never
+# completes: it is neither a failed nor a good boot, so it is not counted
+if charger_boot; then
+  bp_log "Charger mode (phone switched off) - boot not counted"
+  exit 0
+fi
+
 attempts=$(( $(state_num attempts 0) + 1 ))
 state_set attempts "$attempts"
 # Write the counter through to storage, so a hard reset right after cannot lose it:

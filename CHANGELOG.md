@@ -2,6 +2,12 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes after v1.7-ci21
+
+- A boot in charger mode (charging while the phone is switched off), which on some phones runs the
+  module's boot scripts and never completes, is no longer counted as a failed boot and is not watched;
+  before, charging a switched-off phone a few times could start a rescue on the next real boot
+
 ### Fork changes
 
 - Help and README: on Magisk, Magisk's own Safe Mode switches every module off (this one too) after two boots

@@ -89,6 +89,9 @@ state_set() {
 
 now() { date +%s; }
 
+# charger_boot - the phone is in charger mode (charging while switched off)
+charger_boot() { [ "$(getprop ro.bootmode 2>/dev/null)" = charger ]; }
+
 # list_clean FILE - list entries without comments, blank lines or CR
 list_clean() {
   [ -f "$1" ] || return 0

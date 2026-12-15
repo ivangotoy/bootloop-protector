@@ -10,6 +10,12 @@ MODDIR=${0%/*}
 BP_STAGE=service
 . "$MODDIR/common.sh"
 
+# a charger-mode boot (charging while switched off) is not watched and changes no state
+if charger_boot; then
+  bp_log "Charger mode (phone switched off) - not watching this boot"
+  exit 0
+fi
+
 timeout=$(conf_num BOOT_TIMEOUT 180 60 900)
 zmax=$(conf_num ZYGOTE_MAX_RESTARTS 4 2 20)
 monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)

@@ -87,6 +87,8 @@ case "$1" in
   sys.powerctl) cat "$STUB_R/powerctl" 2>/dev/null ;;
   # zygote runs unless a test writes $STUB_R/zygote.svc (an empty file = no answer)
   init.svc.zygote) if [ -f "$STUB_R/zygote.svc" ]; then cat "$STUB_R/zygote.svc"; else echo running; fi ;;
+  # boot mode (charger = charging while switched off) from $STUB_R/bootmode, none when it is missing
+  ro.bootmode) cat "$STUB_R/bootmode" 2>/dev/null ;;
 esac
 exit 0
 EOF
@@ -230,6 +232,16 @@ run post-fs-data.sh
 check "post-fs-data: boot at the limit counted, card shows attempt 3 of 3" sh -c '[ "$(cat "$1")" = 3 ] && grep -qx "description=⏳ Booting... (attempt 3 of 3 allowed)" "$2"' sh "$DATA/state/attempts" "$MOD/module.prop"
 check "post-fs-data: boot at the limit starts no rescue" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && [ ! -e "$1/bootloop-protector/state/rescue.list" ] && ! grep -q RESCUE "$1/bootloop-protector/bp.log"' sh "$ADB"
 check "post-fs-data: boot at the limit: no reboot" not rebooted
+
+# charging while switched off: the boot is not counted, also at the limit, and changes nothing
+setup pfd-charger
+add_mod example_mod
+echo 3 > "$DATA/state/attempts"
+echo charger > "$R/bootmode"
+run post-fs-data.sh
+check "post-fs-data, charger mode: boot not counted" [ "$(state attempts)" = 3 ]
+check "post-fs-data, charger mode at the limit: no rescue, no reboot" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && [ ! -e "$1/bootloop-protector/state/rescue.list" ] && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB" "$R/calls"
+check "post-fs-data, charger mode: logged, card and counter file untouched" sh -c 'grep -q "Charger mode (phone switched off) - boot not counted" "$1" && ! grep -q "^description=⏳" "$2" && ! grep -q "^sync" "$3"' sh "$DATA/bp.log" "$MOD/module.prop" "$R/calls"
 
 for c in empty zeros nul 08 junk; do
   setup "pfd-state-$c"
@@ -507,6 +519,13 @@ conf BOOT_TIMEOUT 60
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
 check "service: stuck boot is rebooted" rebooted
 check "service: stuck boot logged" has "$DATA/bp.log" "Boot did not complete in 60s"
+
+setup svc-charger
+conf BOOT_TIMEOUT 60
+echo charger > "$R/bootmode"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+check "service, charger mode: a boot that never completes is not rebooted" not rebooted
+check "service, charger mode: no boot wait, logged" sh -c '! grep -q "Boot did not complete" "$1" && grep -q "Charger mode (phone switched off) - not watching this boot" "$1"' sh "$DATA/bp.log"
 
 setup svc-conf-zero
 conf TRUST_MINUTES 08
@@ -1428,6 +1447,24 @@ STUB_TICK=1 STUB_SHUTDOWN_AFTER=20 run service.sh
 RUN_SH=$_rs
 check "Volume Up x3 read as the boot completes: rescue by hand" has "$DATA/bp.log" "RESCUE level 2 - reason: volume keys (by hand)"
 check "Volume Up x3 read as the boot completes: module disabled, reboots" sh -c '[ -e "$1/disable" ] && grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB/modules/example_mod" "$R/calls"
+
+# charger mode, even with the boot reported complete: no state written, no counter reset, no trust
+# timer, no Volume Up watcher (kill only records: a watcher started by a base run ends on its own)
+setup fork-svc-charger-state
+add_mod example_mod
+conf VOLKEY_RESCUE 1
+conf TRUST_MINUTES 1
+echo charger > "$R/bootmode"
+echo 1 > "$R/boot_completed"
+echo 2 > "$DATA/state/attempts"
+printf 'boot:example-older-boot\nmodule:example_mod\n' > "$DATA/state/ran"
+cp "$DATA/state/ran" "$R/ran.before"
+_rs=$RUN_SH; RUN_SH=$W/run-nokill
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
+RUN_SH=$_rs
+check "service, charger mode: state/ran and the boot counter kept" sh -c 'cmp -s "$1" "$2" && [ "$(cat "$3")" = 2 ]' sh "$R/ran.before" "$DATA/state/ran" "$DATA/state/attempts"
+check "service, charger mode: no good boot, no trusted setup" sh -c '[ ! -e "$1/candidate" ] && [ ! -e "$1/baseline" ] && ! grep -q "Good boot" "$2"' sh "$DATA/state" "$DATA/bp.log"
+check "service, charger mode: no Volume Up watcher" sh -c '[ ! -e "$1" ] && [ ! -e "$2/volkey.fifo" ]' sh "$R/getevent.ran" "$DATA/state"
 
 setup fork-svc-zygote-loop
 add_mod example_mod

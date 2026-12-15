@@ -44,6 +44,9 @@ It needs no internet, no other module and no build tools. It is pure shell plus 
 Failed boots, boot timeout and zygote restarts (also for the soft reboot loop) can be changed in the WebUI, and the
 SystemUI monitor can be switched off; the 5-minute soft reboot window and the SystemUI limits are fixed.
 
+Charging while the phone is switched off starts a short boot on some phones that never completes. Such a
+charger-mode boot is not counted as a failed boot and is not watched.
+
 ## Smart rescue
 
 1. After a good boot the protector records every enabled module and executable general script
