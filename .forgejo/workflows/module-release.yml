@@ -11,7 +11,8 @@ jobs:
   release:
     # runner without the Android SDK and Gradle cache mounts: the build needs neither (zip; its test step runs tests/run.sh)
     runs-on: kernelsu-ci-plain
-    timeout-minutes: 170
+    # a hung run gives the runner back after 30 minutes (a release needs far less)
+    timeout-minutes: 30
     steps:
       # the dispatched commit, also when main has moved since: the root half of the build and
       # the release step then use the same module-ci.sh and conf
