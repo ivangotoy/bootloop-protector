@@ -546,6 +546,13 @@ FC=1 FC_PRE=EXAMPLE=1 build_case fc-same-size 'printf x > "$OUT/module.zip"; pri
 check "build step, the build rewrites the runner's env file in place, same size: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/envs.txt was changed" "$2"' sh "$RC" "$D/log"
 FC=1 build_case fc-link 'printf x > "$OUT/module.zip"; ln -sf "$V/file" "$FC/outputcmd.txt"'
 check "build step, the build puts a link in place of the runner's output file: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/outputcmd.txt was changed" "$2"' sh "$RC" "$D/log"
+# the runner's output file is already a link when the step starts: chmod would follow it, so the
+# step stops before it changes the file behind the link and before the build user starts
+prep_fc_link() { set -e; : > "$1/v/target"; chmod 666 "$1/v/target"; rm -f "$1/fc/outputcmd.txt"; ln -s "$1/v/target" "$1/fc/outputcmd.txt"; }
+FC=1 BUILD_PREP=prep_fc_link build_case fc-prelink 'echo ran > "$V/ran"; printf x > "$OUT/module.zip"'
+check "build step, the runner's output file is a link before the step: refused, names it" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file GITHUB_OUTPUT (.*/fc/outputcmd.txt) is not a regular file" "$2"' sh "$RC" "$D/log"
+check "build step, the runner's output file is a link before the step: the file behind it keeps mode 666" [ "$(stat -c %a "$D/v/target")" = 666 ]
+check "build step, the runner's output file is a link before the step: the build user never starts" sh -c '[ ! -e "$1" ] && ! grep -q . "$2"' sh "$D/v/ran" "$S/setpriv-kills"
 # upstream has a commit (that would merge cleanly) which main does not hold: the build merges
 # nothing and stops; with that commit merged in main it builds the dispatched commit
 prep_upstream() {
