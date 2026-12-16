@@ -1744,6 +1744,16 @@ mkdir -p "$ADB/modules/YetAnotherBootloopProtector"
 run_install
 check "install with the old module installed: exit 1, says why" sh -c '[ "$1" = 1 ] && grep -qx "! Yet Another Bootloop Protector is installed. Uninstall it first." "$2"' sh "$?" "$R/out"
 check "install with the old module installed: no data written" [ ! -e "$DATA" ]
+# another bootloop protector installed: the install warns, names it and goes on; marked for removal: no warning
+setup fork-install-other-protector
+rm -rf "$DATA"
+mkdir -p "$ADB/modules/AshLooper" "$ADB/modules/huskydg_bootloopsaver"
+run_install
+check "install with another bootloop protector installed: completes, warns about each by name" sh -c '[ "$1" = 0 ] && grep -qx "! AshReXcue BootLoop Protector is installed: uninstall it, two bootloop protectors fight each other" "$2" && grep -qx "! Magisk Bootloop Protector is installed: uninstall it, two bootloop protectors fight each other" "$2" && [ "$(grep -c "bootloop protectors fight" "$2")" = 2 ]' sh "$?" "$R/out"
+check "install with another bootloop protector installed: config created" cmp -s "$DATA/config" "$REPO/defaults/config"
+touch "$ADB/modules/AshLooper/remove" "$ADB/modules/huskydg_bootloopsaver/remove"
+run_install
+check "install, other bootloop protector marked for removal: completes, no warning" sh -c '[ "$1" = 0 ] && ! grep -q "bootloop protectors fight" "$2"' sh "$?" "$R/out"
 setup fork-install-yabp
 mkdir -p "$ADB/modules/YetAnotherBootloopProtector" "$ADB/YABP" "$R/data/local/tmp"
 touch "$ADB/modules/YetAnotherBootloopProtector/remove"

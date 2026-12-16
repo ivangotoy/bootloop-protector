@@ -13,6 +13,14 @@ ui_print " "
 if [ -d "$OLD" ] && [ ! -f "$OLD/remove" ]; then
   abort "! Yet Another Bootloop Protector is installed. Uninstall it first."
 fi
+# fork: other bootloop protectors switch off every module, this one too, so Restore has nothing to bring back
+for p in "huskydg_bootloopsaver:Magisk Bootloop Protector" "AshLooper:AshReXcue BootLoop Protector" \
+    "bootloop_saver:Bootloop Saver" "Boot_Loop_Guardian:Bootloop Guardian"; do
+  d="${BP_ROOT:-}/data/adb/modules/${p%%:*}"
+  if [ -d "$d" ] && [ ! -f "$d/remove" ]; then
+    ui_print "! ${p#*:} is installed: uninstall it, two bootloop protectors fight each other"
+  fi
+done
 
 mkdir -p "$DATA/state"
 for f in config allowed-modules.txt allowed-scripts.txt; do

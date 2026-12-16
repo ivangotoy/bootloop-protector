@@ -2,6 +2,12 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes after v1.7-ci24
+
+- Install: when another bootloop protector (Magisk Bootloop Protector, AshReXcue, Bootloop Saver or
+  Bootloop Guardian) is installed and not marked for removal, the installer names it and says to
+  uninstall it, then installs as usual; before, only Yet Another Bootloop Protector was checked
+
 ### Fork changes after v1.7-ci23
 
 - Releases (fork build): when the forge took the update.json push but its reply was lost, the redo
