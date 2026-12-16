@@ -208,7 +208,7 @@ Off-device tests for the module scripts (run from the repo folder):
 BP_TEST_SH=mksh sh tests/run.sh
 ```
 
-They need mksh (or bash); dash cannot run the module scripts.
+They need mksh, bash or busybox ash; dash cannot run the module scripts.
 
 ## Credits
 
