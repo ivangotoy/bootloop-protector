@@ -2,6 +2,12 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes after v1.7-ci25
+
+- bp.sh allow-module bootloop-protector answers "ok" for 1 (the module is never disabled anyway) and
+  "Bootloop Protector is never disabled" with exit 1 for 0; before, it printed nothing and exited 0
+  either way
+
 ### Fork changes after v1.7-ci24
 
 - Install: when another bootloop protector (Magisk Bootloop Protector, AshReXcue, Bootloop Saver or

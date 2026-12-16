@@ -158,7 +158,12 @@ case "$1" in
 
   allow-module)
     valid_id "$2" || { echo "Bad module id"; exit 1; }
-    [ "$2" = "$BP_ID" ] && exit 0
+    # this module is never disabled: Never disable on is what it has already, off cannot be had
+    if [ "$2" = "$BP_ID" ]; then
+      [ "$3" = 1 ] && { echo "ok"; exit 0; }
+      echo "Bootloop Protector is never disabled"
+      exit 1
+    fi
     list_set "$BP_DATA/allowed-modules.txt" "$2" "$3" || { echo "Could not write allowed-modules.txt"; exit 1; }
     bp_log "Never disable $2: $([ "$3" = 1 ] && echo on || echo off)"
     echo "ok"

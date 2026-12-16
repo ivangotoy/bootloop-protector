@@ -726,6 +726,17 @@ run bp.sh allow-module example_mod 0
 check "allow-module: removed" not hasx "$DATA/allowed-modules.txt" "example_mod"
 check "allow-module: comments kept" has "$DATA/allowed-modules.txt" "# Allowed modules"
 
+# this module's own id: Never disable on is what it has already (ok), off cannot be had (said so,
+# exit 1); the list is not touched either way
+setup fork-cli-allow-self
+cp "$DATA/allowed-modules.txt" "$R/list.before"
+run bp.sh allow-module bootloop-protector 1
+rc=$?
+check "allow-module of this module, on: ok, exit 0, list not touched" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = ok ] && cmp -s "$3" "$4"' sh "$rc" "$R/out" "$R/list.before" "$DATA/allowed-modules.txt"
+run bp.sh allow-module bootloop-protector 0
+rc=$?
+check "allow-module of this module, off: says it is never disabled, exit 1, list not touched" sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Bootloop Protector is never disabled" ] && cmp -s "$3" "$4"' sh "$rc" "$R/out" "$R/list.before" "$DATA/allowed-modules.txt"
+
 setup cli-hand-edited
 printf 'example_crlf\r\n  example_sp  \nexample_cmt # a note\nexample_keep\n' >> "$DATA/allowed-modules.txt"
 run bp.sh allow-module example_crlf 1
