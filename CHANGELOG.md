@@ -7,6 +7,8 @@
 - bp.sh allow-module bootloop-protector answers "ok" for 1 (the module is never disabled anyway) and
   "Bootloop Protector is never disabled" with exit 1 for 0; before, it printed nothing and exited 0
   either way
+- WebUI Settings: the note on where all data lives also names the state/ folder (boot counter, trusted
+  setup, rescue records), like the help page and README; before, it left it out
 
 ### Fork changes after v1.7-ci24
 
