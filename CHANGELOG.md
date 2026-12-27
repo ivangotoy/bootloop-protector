@@ -1,3 +1,8 @@
+## v1.8
+
+- Far less work in the background: after the boot the module remembers the zygote and SystemUI processes and only looks whether those two still run; before, it searched through every process of the phone each time. Measured on a Poco F6 Pro with the screen off: 2.08 % -> 0.06 % of one CPU core
+- What counts as a boot problem, how often the module looks (every 5 seconds, every 10 once the setup is trusted) and what a rescue does are the same
+
 ## v1.7
 
 - The module card no longer says "Rescued: 0 item(s) disabled" after a rescue that switched nothing off

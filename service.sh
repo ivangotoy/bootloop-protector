@@ -169,8 +169,31 @@ refresh_desc
 
 # ---------- 3 + 4. trust the setup, watch soft reboots and SystemUI ----------
 
+# proc_start PID - PS = when this process started (field 22 of its stat), without running any
+# program; fails when it is gone or a zombie, or when PID is not one single pid
+proc_start() {
+  PS=""
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  read -r _ps 2>/dev/null < "/proc/$1/stat" || return 1
+  _ps=${_ps##*) }
+  case "$_ps" in [ZX]*) return 1 ;; esac
+  # shellcheck disable=SC2086 # split into fields; the first one is field 3 (state)
+  set -- $_ps
+  PS=${20}
+  [ -n "$PS" ]
+}
+
+# steady - the zygote and the SystemUI of the last full check still run. Pid and start time
+# together name one process, so a pid that Android gave to another program does not match.
+steady() {
+  proc_start "$zlast" && [ "$PS" = "$zstart" ] || return 1
+  [ "$monitor" != 1 ] || { proc_start "$pid_last" && [ "$PS" = "$ustart" ]; }
+}
+
 good_at=$(now)
 trusted=0
+zstart=""
+ustart=""
 pid_last=$(pidof "$SYSTEMUI")
 down_since=0
 down_logged=0
@@ -178,6 +201,15 @@ restarts=""
 softs=""
 
 while :; do
+  # Nothing restarted: done. pidof looks through every process of the phone, so the full check
+  # below only runs when one of the two is gone, or when the setup is due to be trusted.
+  if steady && { [ "$trusted" = 1 ] || [ $(( $(now) - good_at )) -lt $((trust_min * 60)) ]; }; then
+    down_since=0
+    down_logged=0
+    if [ "$trusted" = 1 ]; then sleep 10; else sleep 5; fi
+    continue
+  fi
+
   shutting_down && exit 0
   t=$(now)
 
@@ -266,5 +298,7 @@ while :; do
     fi
   fi
 
+  proc_start "$zlast"; zstart=$PS
+  proc_start "$pid_last"; ustart=$PS
   if [ "$trusted" = 1 ]; then sleep 10; else sleep 5; fi
 done

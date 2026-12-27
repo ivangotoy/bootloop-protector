@@ -99,7 +99,8 @@ cat > "$W/bin/touch" <<EOF
 [ -f "\$STUB_R/touch.fail" ] && exit 1
 exec "$REAL_TOUCH" "\$@"
 EOF
-printf '#!/bin/sh\nexit 0\n' > "$W/bin/sleep"
+# sleep returns at once; $STUB_R/sleep, when a test sets one, runs at every sleep
+printf '#!/bin/sh\n[ -x "$STUB_R/sleep" ] && "$STUB_R/sleep"\nexit 0\n' > "$W/bin/sleep"
 cat > "$W/bin/sync" <<'EOF'
 #!/bin/sh
 # help text from $STUB_R/sync.help when a test sets one; every sync is logged,
@@ -1278,7 +1279,7 @@ EOF
 cat > "$W/bin/cut" <<EOF
 #!/bin/sh
 if [ -f "\$STUB_R/zygote.ppid" ] && [ "\$2" = -f4 ]; then
-  case "\$3" in /proc/9999999*/stat) cat "\$STUB_R/zygote.ppid"; exit 0 ;; esac
+  case "\$3" in /proc/9999999*/stat | "/proc/\$(cat "\$STUB_R/zygote.pid" 2>/dev/null)/stat") cat "\$STUB_R/zygote.ppid"; exit 0 ;; esac
 fi
 exec "$REAL_CUT" "\$@"
 EOF
@@ -1648,6 +1649,114 @@ STUB_TICK=10 STUB_SHUTDOWN_AFTER=1 run service.sh
 check "service.sh start, record cannot be written: no record left" [ ! -e "$DATA/state/ran" ]
 run bp.sh trust-now
 check "service.sh start, record cannot be written: trust-now refuses" sh -c '[ "$1" = 1 ] && cmp -s "$2" "$3"' sh "$?" "$R/baseline.before" "$DATA/state/baseline"
+
+# ---------- the watch loop with real processes ----------
+# zygote and SystemUI are real processes here (their pids in $R/zygote.pid and $R/sysui.pid), so
+# the loop can see by itself that they still run. $R/sleep runs at every sleep of service.sh and
+# calls $R/event with the number of sleeps since the good boot; pidof counts its calls.
+real_procs() {
+  setup "$1"
+  add_mod example_mod
+  conf SYSTEMUI_MONITOR 1
+  conf TRUST_MINUTES 1
+  echo 1 > "$R/boot_completed"
+  echo 1 > "$R/zygote.ppid"
+  cat > "$R/start" <<EOF
+#!/bin/sh
+"$REAL_SLEEP" 120 > /dev/null 2>&1 &
+echo \$! > "\$STUB_R/\$1.pid"
+echo \$! >> "\$STUB_R/started"
+EOF
+  cat > "$R/stop" <<'EOF'
+#!/bin/sh
+kill "$(cat "$STUB_R/$1.pid")"
+rm -f "$STUB_R/$1.pid"
+EOF
+  cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$STUB_R/pidof.calls"
+case "$1" in
+  zygote64) cat "$STUB_R/zygote.pid" 2>/dev/null ;;
+  com.android.systemui) cat "$STUB_R/sysui.pid" 2>/dev/null ;;
+  *) exit 1 ;;
+esac
+EOF
+  cat > "$R/sleep" <<'EOF'
+#!/bin/sh
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || exit 0
+n=$(( $(cat "$STUB_R/sleep.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/sleep.n"
+wc -l < "$STUB_R/pidof.calls" > "$STUB_R/pidof.at.$n"
+# a loop that never ends would hang the tests
+[ "$n" -gt 200 ] && kill "$PPID"
+. "$STUB_R/event"
+EOF
+  cat > "$R/event"
+  chmod 755 "$R/start" "$R/stop" "$R/pidof" "$R/sleep"
+  STUB_R=$R "$R/start" zygote
+  STUB_R=$R "$R/start" sysui
+}
+real_end() { while read -r p; do kill "$p" 2>/dev/null; done < "$R/started"; }
+
+real_procs svc-steady <<'EOF'
+[ "$n" = 60 ] && "$STUB_R/stop" sysui
+true
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+real_end
+check "watch: nothing restarted: pidof is not run again" sh -c '[ "$(cat "$1/pidof.at.2")" = "$(cat "$1/pidof.at.4")" ] && [ "$(cat "$1/pidof.at.20")" = "$(cat "$1/pidof.at.60")" ]' sh "$R"
+check "watch: nothing restarted: the setup is trusted in time" has "$DATA/bp.log" "Setup trusted after 1 min without problems"
+check "watch: SystemUI gone later: logged" has "$DATA/bp.log" "SystemUI is not running"
+check "watch: SystemUI gone later: fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
+check "watch: SystemUI gone later: module disabled" disabled example_mod
+
+real_procs svc-steady-sysui-loop <<'EOF'
+[ "$n" -ge 40 ] && [ "$n" -le 42 ] && { "$STUB_R/stop" sysui; "$STUB_R/start" sysui; }
+true
+EOF
+STUB_TICK=5 STUB_SHUTDOWN_AFTER=100 run service.sh
+real_end
+check "watch: SystemUI restarted 3 times: each one logged" sh -c '[ "$(grep -c "SystemUI restarted" "$1")" = 3 ]' sh "$DATA/bp.log"
+check "watch: SystemUI restarted 3 times: failure" has "$DATA/bp.log" "FAILURE: SystemUI crash loop (3 restarts in 60s)"
+
+real_procs svc-steady-soft-loop <<'EOF'
+[ "$n" -ge 40 ] && [ "$n" -le 43 ] && { "$STUB_R/stop" zygote; "$STUB_R/start" zygote; }
+true
+EOF
+STUB_TICK=5 STUB_SHUTDOWN_AFTER=100 run service.sh
+real_end
+check "watch: zygote restarted once: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
+check "watch: zygote restarted 4 times: failure" has "$DATA/bp.log" "FAILURE: soft reboot loop (4 zygote restarts in 5 min)"
+
+real_procs svc-steady-off <<'EOF'
+[ "$n" = 40 ] && "$STUB_R/stop" sysui
+[ "$n" = 60 ] && { echo reboot > "$STUB_R/powerctl"; "$STUB_R/stop" zygote; }
+true
+EOF
+conf SYSTEMUI_MONITOR 0
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=100 run service.sh
+real_end
+check "watch: SystemUI monitor off: SystemUI is not looked at" sh -c '! grep -q systemui "$1/pidof.calls" || [ "$(grep -c systemui "$1/pidof.calls")" = 1 ]' sh "$R"
+check "watch: SystemUI monitor off, then a reboot: no failure" not has "$DATA/bp.log" "FAILURE"
+check "watch: zygote gone in a reboot: the loop ends at once" [ "$(cat "$R/sleep.n")" = 60 ]
+
+# the pid of an ended process can belong to another program: pid and start time must both match
+"$REAL_SLEEP" 60 & p=$!
+{ sed -n '/^proc_start() {/,/^}/p; /^steady() {/,/^}/p' "$REPO/service.sh"
+  cat <<'EOF'
+monitor=0; zlast=$1
+proc_start "$1" || exit 1
+zstart=$PS; steady || exit 2
+zstart=$((PS - 1)); steady && exit 3
+zstart=""; steady && exit 4
+zlast=99999999; steady && exit 5
+zlast="$1 $1"; proc_start "$zlast" && exit 6
+zlast=""; proc_start "$zlast" && exit 7
+exit 0
+EOF
+} > "$W/steady.sh"
+check "watch: a process counts as the same one only with its pid and start time" $SH "$W/steady.sh" "$p"
+kill "$p"
 
 # ---------- WebUI script under node ----------
 
