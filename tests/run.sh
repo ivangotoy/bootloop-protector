@@ -132,6 +132,20 @@ fi
 c=""; [ $# -gt 0 ] && c=" holds $(cat "$1" 2>/dev/null)"
 echo "sync $*$c" >> "$STUB_R/calls"
 EOF
+# proc_file PID STATE UTIME START [UID [PPID [NAME]]] - the files stat and status of a process below
+# $STUB_R/proc (parent 1 and the thread name "main" when not given). Without UID it is the process it
+# was: its status stays and only its stat changes
+cat > "$W/bin/proc_file" <<'EOF'
+#!/bin/sh
+d=$STUB_R/proc/$1
+mkdir -p "$d"
+[ -n "$5" ] && printf 'Name:\t%s\nUmask:\t0077\nState:\t%s\nTgid:\t%s\nPid:\t%s\nPPid:\t%s\nTracerPid:\t0\nUid:\t%s\t%s\t%s\t%s\nGid:\t%s\t%s\t%s\t%s\n' \
+  "${7:-main}" "$2" "$1" "$1" "${6:-1}" "$5" "$5" "$5" "$5" "$5" "$5" "$5" "$5" > "$d/status"
+while read -r k v; do
+  case "$k" in Name:) name=$v ;; PPid:) ppid=$v ;; esac
+done < "$d/status"
+echo "$1 ($name) $2 $ppid 0 0 0 -1 4194560 9 9 9 9 $3 7 0 0 20 0 99 0 $4 1 1" > "$d/stat"
+EOF
 chmod 755 "$W/bin"/*
 
 # A shell with sleep built in (mksh) would skip the sleep stub and wait for real: there the
@@ -1407,8 +1421,7 @@ check "service: a changed script is trusted with its new checksum by the next bo
 # Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out and,
 # while a row keeps $STUB_R/getevent.hold (the path of a real sleep), records its pid and stays
 # running like the real one, so the watcher is stopped by service.sh while it is alive;
-# cut answers the parent pid of a test's zygote (a pid above any pid_max, or the one in
-# $STUB_R/zygote.pid) from $STUB_R/zygote.ppid
+# cut reads a file of /proc below $STUB_R when the test has it there
 REAL_CUT=$(command -v cut)
 REAL_SLEEP=$(command -v sleep)
 cat > "$W/bin/getevent" <<'EOF'
@@ -1421,9 +1434,7 @@ exit 0
 EOF
 cat > "$W/bin/cut" <<EOF
 #!/bin/sh
-if [ -f "\$STUB_R/zygote.ppid" ] && [ "\$2" = -f4 ]; then
-  case "\$3" in /proc/9999999*/stat | "/proc/\$(cat "\$STUB_R/zygote.pid" 2>/dev/null)/stat") cat "\$STUB_R/zygote.ppid"; exit 0 ;; esac
-fi
+case "\$3" in /proc/*) [ -f "\$STUB_R\$3" ] && set -- "\$1" "\$2" "\$STUB_R\$3" ;; esac
 exec "$REAL_CUT" "\$@"
 EOF
 chmod 755 "$W/bin/getevent" "$W/bin/cut"
@@ -1566,12 +1577,14 @@ check "service, charger mode: no Volume Up watcher" sh -c '[ ! -e "$1" ] && [ ! 
 setup fork-svc-zygote-loop
 add_mod example_mod
 echo 1 > "$R/zygote.ppid"
-# zygote comes back with a new pid at every poll during the boot
+# zygote (root, its parent in $R/zygote.ppid) comes back with a new pid at every poll during the boot
 cat > "$R/pidof" <<'EOF'
 #!/bin/sh
 [ "$1" = zygote64 ] || exit 1
 n=$(( $(cat "$STUB_R/zygote.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_R/zygote.n"
+rm -rf "$STUB_R/proc"
+proc_file $((99999990 + n)) S 5 $((700 + n)) 0 "$(cat "$STUB_R/zygote.ppid")"
 echo $((99999990 + n))
 EOF
 chmod 755 "$R/pidof"
@@ -1593,41 +1606,48 @@ check "zygote process not started by init: no rescue, no reboot" sh -c '[ ! -e "
 setup fork-svc-soft-reboots
 add_mod example_mod
 echo 1 > "$R/boot_completed"
-echo 1 > "$R/zygote.ppid"
 # zygote keeps its pid through the boot, then gets a new one at every poll after the good boot
 cat > "$R/pidof" <<'EOF'
 #!/bin/sh
 [ "$1" = zygote64 ] || exit 1
-grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { echo 99999990; exit 0; }
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { proc_file 99999990 S 5 700 0; echo 99999990; exit 0; }
 n=$(( $(cat "$STUB_R/zygote.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_R/zygote.n"
+rm -rf "$STUB_R/proc"
+proc_file $((99999990 + n)) S 5 $((700 + n)) 0
 echo $((99999990 + n))
 EOF
-chmod 755 "$R/pidof"
+printf '#!/bin/sh\nrm -rf "$STUB_R/proc"\n' > "$R/sleep"
+chmod 755 "$R/pidof" "$R/sleep"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=14 run service.sh
 check "soft reboot after the boot: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
 check "soft reboot loop: failure" has "$DATA/bp.log" "FAILURE: soft reboot loop (4 zygote restarts in 5 min)"
 check "soft reboot loop: module disabled" disabled example_mod
 check "soft reboot loop: reboots" rebooted
 
-# calm_phone NAME - zygote (99999990) and SystemUI (99999980) run and stay as they are, with a stat file each.
+# calm_phone NAME - zygote (99999990, root) and SystemUI (99999980, the uid of its package) run and stay as
+# they are, with their files of /proc ($R/stat = proc_file). In packages.list names that only look like
+# the one of SystemUI stand before it, with the uid of an app (10200).
 # From the trust point on the sleeps are counted (sleep.n); $R/at, when a row writes one, runs in each of them.
-# looks.N is what the polls had started up to sleep N: pidof, getprop and date calls.
+# looks.N is what the polls had started up to sleep N: pidof, getprop and date calls, and with run-count
+# (below) the calls of the usual programs.
 calm_phone() {
   setup "$1"
   add_mod example_mod
   conf SYSTEMUI_MONITOR 1
   conf TRUST_MINUTES 1
   echo 1 > "$R/boot_completed"
-  echo 1 > "$R/zygote.ppid"
   echo 99999990 > "$R/pid.zygote64"
   echo 99999980 > "$R/pid.com.android.systemui"
-  mkdir -p "$R/proc/99999990" "$R/proc/99999980"
-  cat > "$R/stat" <<'EOF'
-#!/bin/sh
-# stat PID STATE UTIME START - the name holds ") ", as any process may call itself
-echo "$1 (a) b) $2 1 0 0 0 -1 4194560 9 9 9 9 $3 7 0 0 20 0 99 0 $4 1 1" > "$STUB_R/proc/$1/stat"
+  mkdir -p "$R/data/system"
+  cat > "$R/data/system/packages.list" <<'EOF'
+com.android.systemuix 10200 0 /data/user/0/com.android.systemuix default:targetSdkVersion=36 none 0 36 1 @null
+com_android.systemui 10200 0 /data/user/0/com_android.systemui default:targetSdkVersion=36 none 0 36 1 @null
+example.com.android.systemui 10200 0 /data/user/0/example.com.android.systemui default:targetSdkVersion=36 none 0 36 1 @null
+com.android.systemui 10123 0 /data/user_de/0/com.android.systemui platform:privapp:targetSdkVersion=36 3002 0 36 1 @system
+com.example.app 10201 0 /data/user/0/com.example.app default:targetSdkVersion=36 none 0 36 1 @null
 EOF
+  ln -s "$W/bin/proc_file" "$R/stat"
   cat > "$R/pidof" <<'EOF'
 #!/bin/sh
 echo "$1" >> "$STUB_R/pidof.calls"
@@ -1635,11 +1655,13 @@ cat "$STUB_R/pid.$1" 2>/dev/null
 EOF
   cat > "$R/sleep" <<'EOF'
 #!/bin/sh
+# what this stand-in starts is not counted
+PATH=${PATH#*/count:}
 grep -q "Setup trusted" "$STUB_R/data/adb/bootloop-protector/bp.log" || exit 0
 n=$(( $(cat "$STUB_R/sleep.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_R/sleep.n"
 echo "$1" >> "$STUB_R/sleeps"
-echo "$(wc -l < "$STUB_R/pidof.calls") $(cat "$STUB_R/shutdown.n") $(cat "$STUB_R/clock")" > "$STUB_R/looks.$n"
+echo "$(wc -l < "$STUB_R/pidof.calls") $(cat "$STUB_R/shutdown.n") $(cat "$STUB_R/clock") $(cat "$STUB_R/count.calls" 2>/dev/null | wc -l)" > "$STUB_R/looks.$n"
 # both work on: only their times change
 for p in 99999990 99999980; do [ -f "$STUB_R/proc/$p/stat" ] && "$STUB_R/stat" $p S $((n + 5)) 777; done
 [ -f "$STUB_R/at" ] && . "$STUB_R/at"
@@ -1647,15 +1669,26 @@ for p in 99999990 99999980; do [ -f "$STUB_R/proc/$p/stat" ] && "$STUB_R/stat" $
 [ "$n" -ge 40 ] && { rm -rf "$STUB_R/proc" "$STUB_R"/pid.*; echo reboot > "$STUB_R/powerctl"; }
 exit 0
 EOF
-  chmod 755 "$R/stat" "$R/pidof" "$R/sleep"
-  STUB_R=$R "$R/stat" 99999990 S 5 777
-  STUB_R=$R "$R/stat" 99999980 S 5 777
+  chmod 755 "$R/pidof" "$R/sleep"
+  STUB_R=$R "$R/stat" 99999990 S 5 777 0
+  # the thread name holds ") ", as any process may call itself
+  STUB_R=$R "$R/stat" 99999980 S 5 777 10123 99999990 "a) b"
 }
 # nothing_started A B - the polls between sleep A and sleep B started no process
 nothing_started() { [ -s "$R/looks.$1" ] && cmp -s "$R/looks.$1" "$R/looks.$2"; }
 
+# run-count - the shell for the module scripts with the usual programs counted in $R/count.calls
+mkdir "$W/count"
+for c in awk cat cut expr grep head id ls readlink sed stat tail tr wc; do
+  printf '#!/bin/sh\necho %s >> "$STUB_R/count.calls"\nexec %s "$@"\n' "$c" "$(PATH="$W/bin:$PATH" command -v "$c")" > "$W/count/$c"
+done
+printf '#!/bin/sh\nPATH=%s/count:$PATH exec %s "$@"\n' "$W" "$RUN_SH" > "$W/run-count"
+chmod 755 "$W/count"/* "$W/run-count"
+
 calm_phone fork-svc-calm
+_rs=$RUN_SH; RUN_SH=$W/run-count
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+RUN_SH=$_rs
 check "calm phone: the polls start no process" nothing_started 3 40
 check "calm phone: still a poll every 10 s" [ "$(sort -u "$R/sleeps")" = 10 ]
 check "calm phone: nothing logged after the trust point" sh -c 'tail -n 1 "$1" | grep -q "Setup trusted"' sh "$DATA/bp.log"
@@ -1663,7 +1696,7 @@ check "calm phone: the shutdown ends the watch" [ "$(cat "$R/sleep.n")" = 40 ]
 
 calm_phone fork-svc-calm-sysui-restart
 cat > "$R/at" <<'EOF'
-[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999980"; echo 99999981 > "$STUB_R/pid.com.android.systemui"; }
+[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999980"; "$STUB_R/stat" 99999981 S 5 888 10123 99999990; echo 99999981 > "$STUB_R/pid.com.android.systemui"; }
 [ "$n" = 21 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.21"
 EOF
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
@@ -1672,7 +1705,7 @@ check "calm phone, SystemUI restarts: seen at the next poll" has "$R/log.21" "Sy
 
 calm_phone fork-svc-calm-soft-reboot
 cat > "$R/at" <<'EOF'
-[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999990"; echo 99999991 > "$STUB_R/pid.zygote64"; }
+[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999990"; "$STUB_R/stat" 99999991 S 5 888 0; echo 99999991 > "$STUB_R/pid.zygote64"; }
 [ "$n" = 21 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.21"
 EOF
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
@@ -1681,7 +1714,7 @@ check "calm phone, zygote restarts: seen at the next poll" has "$R/log.21" "Soft
 calm_phone fork-svc-calm-zygote-away
 cat > "$R/at" <<'EOF'
 [ "$n" = 20 ] && rm -r "$STUB_R/proc/99999990" "$STUB_R/pid.zygote64"
-[ "$n" = 25 ] && echo 99999991 > "$STUB_R/pid.zygote64"
+[ "$n" = 25 ] && { "$STUB_R/stat" 99999991 S 5 888 0; echo 99999991 > "$STUB_R/pid.zygote64"; }
 [ "$n" = 26 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.26"
 EOF
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
@@ -1702,19 +1735,18 @@ for how in "S 30 888" "Z 30 777"; do
   check "calm phone, stat of SystemUI turns to $how: a full look at the next poll" not nothing_started 20 21
 done
 
-# a second user of the phone has a SystemUI process of its own
+# a second user of the phone (10) has a SystemUI process of its own
 # (the clock stub only moves when a poll asks it, so both restarts fall into the same 60 s)
 calm_phone fork-svc-calm-two-users
-mkdir "$R/proc/99999970"
-STUB_R=$R "$R/stat" 99999970 S 5 666
+STUB_R=$R "$R/stat" 99999970 S 5 666 1010123 99999990
 echo "99999980 99999970" > "$R/pid.com.android.systemui"
 cat > "$R/at" <<'EOF'
 [ "$n" = 20 ] && {
-  rm -r "$STUB_R/proc/99999970"; mkdir "$STUB_R/proc/99999971"; "$STUB_R/stat" 99999971 S 5 888
+  rm -r "$STUB_R/proc/99999970"; "$STUB_R/stat" 99999971 S 5 888 1010123 99999990
   echo "99999980 99999971" > "$STUB_R/pid.com.android.systemui"
 }
 [ "$n" = 21 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.21"
-[ "$n" = 30 ] && { rm -r "$STUB_R/proc/99999980"; echo "99999981 99999971" > "$STUB_R/pid.com.android.systemui"; }
+[ "$n" = 30 ] && { rm -r "$STUB_R/proc/99999980"; "$STUB_R/stat" 99999981 S 5 889 10123 99999990; echo "99999981 99999971" > "$STUB_R/pid.com.android.systemui"; }
 [ "$n" = 31 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.31"
 EOF
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
@@ -1733,7 +1765,7 @@ check "calm phone, SystemUI not watched: the polls start no process" nothing_sta
 calm_phone fork-svc-calm-sysui-pid-reused
 cat > "$R/at" <<'EOF'
 [ "$n" = 20 ] && rm -r "$STUB_R/proc/99999980" "$STUB_R/pid.com.android.systemui"
-[ "$n" -ge 21 ] && [ -d "$STUB_R/proc" ] && { mkdir -p "$STUB_R/proc/99999980"; "$STUB_R/stat" 99999980 S 5 888; }
+[ "$n" -ge 21 ] && [ -d "$STUB_R/proc" ] && "$STUB_R/stat" 99999980 S 5 888 10201 99999990
 EOF
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
 check "calm phone, SystemUI down and its pid reused: fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
@@ -1746,13 +1778,12 @@ for from in "Good boot" "Setup trusted"; do
   [ "$from" = "Setup trusted" ] || conf TRUST_MINUTES 60
   sed -i "s/Setup trusted/$from/" "$R/sleep"
   echo zygote64_32 > "$R/ro.zygote"
-  echo 99999960 | tee "$R/pid.zygote" > "$R/zygote.pid"
-  mkdir "$R/proc/99999960"
-  STUB_R=$R "$R/stat" 99999960 S 5 777
+  echo 99999960 > "$R/pid.zygote"
+  STUB_R=$R "$R/stat" 99999960 S 5 777 0
   cat > "$R/at" <<'EOF'
 [ "$n" -ge 20 ] && [ "$n" -lt 30 ] && rm -rf "$STUB_R"/proc/9999999* "$STUB_R/pid.zygote64"
 [ "$n" -gt 20 ] && [ "$n" -lt 30 ] && {
-  p=$((99999970 + n)); mkdir "$STUB_R/proc/$p"; "$STUB_R/stat" $p S 5 $((800 + n)); echo $p > "$STUB_R/pid.zygote64"
+  p=$((99999970 + n)); "$STUB_R/stat" $p S 5 $((800 + n)) 0; echo $p > "$STUB_R/pid.zygote64"
 }
 EOF
   STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
@@ -1760,19 +1791,278 @@ EOF
 done
 check "calm phone, two zygotes: no process before the first crash" nothing_started 3 20
 
+# ---------- who is SystemUI, who is the zygote ----------
+# Any app can give a process of its own the name of one of them. In the rows below 9999990N is such a
+# process (uid 10200 = the app, 1010200 = the same app of user 10), 9999998N the SystemUI of the phone,
+# 9999997N the one of user 10 and 9999999N the zygote.
+
+# count_from LINE - the sleeps of calm_phone are counted from this line of the log on
+count_from() {
+  sed -i "s/Setup trusted/$1/" "$R/sleep"
+  [ "$1" = "Setup trusted" ] || conf TRUST_MINUTES 60
+}
+# undisturbed - the watch ran to the end of calm_phone, saw no restart and did nothing
+undisturbed() {
+  [ "$(cat "$R/sleep.n" 2>/dev/null)" = 40 ] && ! disabled example_mod && ! rebooted && [ ! -s "$R/out" ] &&
+    ! grep -q "FAILURE\|RESCUE\|restarted\|Soft reboot\|not running" "$DATA/bp.log"
+}
+# rescued REASON - that failure was seen and the module switched off, with a reboot
+rescued() { has "$DATA/bp.log" "FAILURE: $1" && disabled example_mod && rebooted && [ ! -s "$R/out" ]; }
+
+# turns NAME PID UID TIMES [BEFORE [AFTER [AT [PPID [COMM]]]]] - the process PID (its name for pidof is NAME)
+# ends at sleep AT (20) and comes again with the next pid, TIMES times, one a poll; pidof names it between
+# BEFORE and AFTER. COMM = its thread name; UID gone = pidof names a process that has ended
+turns() {
+  _at=${7:-20}
+  _f="\"\$STUB_R/stat\" \$p S 5 \$((800 + n)) $3 ${8:-1} \"$9\""
+  if [ "$3" = gone ]; then _f=:; else STUB_R=$R "$R/stat" "$2" S 5 777 "$3" "${8:-1}" "$9"; fi
+  echo $5 $2 $6 > "$R/pid.$1"
+  cat > "$R/at" <<EOF
+[ "\$n" -ge $_at ] && [ "\$n" -lt $((_at + $4)) ] && {
+  p=\$(($2 + n - $_at))
+  rm -rf "\$STUB_R/proc/\$p"
+  p=\$((p + 1))
+  $_f
+  echo $5 \$p $6 > "\$STUB_R/pid.$1"
+}
+EOF
+}
+UI=com.android.systemui
+
+# the app's process ends three times; pidof names it before (busybox, the newest) or after (toybox) SystemUI
+for c in "10200 first Setup trusted" "10200 last Setup trusted" "1010200 last Good boot" "10200 first Good boot"; do
+  read -r uid order from <<EOF
+$c
+EOF
+  calm_phone "fork-svc-app-ui-$uid-$order-${from%% *}"
+  count_from "$from"
+  if [ "$order" = first ]; then turns $UI 99999900 "$uid" 3 "" 99999980; else turns $UI 99999900 "$uid" 3 99999980; fi
+  STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+  check "an app's process named like SystemUI (uid $uid, named $order) ends 3 times after \"$from\": no restart, no rescue" undisturbed
+done
+
+# SystemUI ends for good at sleep 20; the app's process runs since before that, or comes then
+for c in "before Setup trusted" "before Good boot" "then Setup trusted"; do
+  calm_phone "fork-svc-app-ui-hides-$(echo "$c" | tr -d ' ')"
+  count_from "${c#* }"
+  if [ "${c%% *}" = before ]; then
+    STUB_R=$R "$R/stat" 99999900 S 5 777 10200
+    echo "99999900 99999980" > "$R/pid.$UI"
+  fi
+  cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && {
+  rm -r "$STUB_R/proc/99999980"
+  [ -d "$STUB_R/proc/99999900" ] || "$STUB_R/stat" 99999900 S 5 888 10200
+  echo 99999900 > "$STUB_R/pid.com.android.systemui"
+}
+EOF
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+  check "SystemUI gone after \"${c#* }\", an app's process with its name there (since ${c%% *}): rescue after 30 s" rescued "SystemUI not running for 30s"
+done
+
+# SystemUI restarts once; in that poll pidof also names a process that ended before anyone looks at it
+calm_phone fork-svc-ui-ended-process
+cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999980"; "$STUB_R/stat" 99999981 S 5 888 10123 99999990; echo "99999905 99999981" > "$STUB_R/pid.com.android.systemui"; }
+[ "$n" = 21 ] && echo 99999981 > "$STUB_R/pid.com.android.systemui"
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "SystemUI restarts once while another process of its name ends: counted once" [ "$(grep -c "SystemUI restarted" "$DATA/bp.log")" = 1 ]
+
+# the app's process stays; its thread name and uid are looked at without starting a program
+calm_phone fork-svc-app-ui-calm
+STUB_R=$R "$R/stat" 99999900 S 5 777 10200
+echo "99999900 99999980" > "$R/pid.$UI"
+_rs=$RUN_SH; RUN_SH=$W/run-count
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+RUN_SH=$_rs
+check "calm phone with an app's process named like SystemUI: the polls start no process" nothing_started 3 40
+check "calm phone with an app's process named like SystemUI: nothing seen" undisturbed
+
+# the real one restarts while the app's process stays: counted as ever, 3 in 60 s are a loop, 2 are not
+for c in "3 10123 99999980 Good boot" "2 10123 99999980 Setup trusted" "3 1010123 99999970 Setup trusted"; do
+  read -r times uid pid from <<EOF
+$c
+EOF
+  calm_phone "fork-svc-ui-turns-$times-$uid-${from%% *}"
+  count_from "$from"
+  STUB_R=$R "$R/stat" 99999900 S 5 777 10200
+  other=99999900
+  [ "$pid" = 99999980 ] || other="99999900 99999980"
+  turns $UI "$pid" "$uid" "$times" "$other" "" 20 99999990
+  STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+  if [ "$times" = 3 ]; then
+    check "SystemUI (uid $uid) restarts 3 times after \"$from\", an app's process with its name there: rescue" rescued "SystemUI crash loop (3 restarts in 60s)"
+  else
+    check "SystemUI restarts 2 times after \"$from\", an app's process with its name there: logged, no rescue" sh -c 'grep -q "SystemUI restarted (2 in the last 60s)" "$1" && ! grep -q "FAILURE\|RESCUE" "$1" && [ "$(cat "$2")" = 40 ]' sh "$DATA/bp.log" "$R/sleep.n"
+  fi
+done
+
+# the uid of the package is not known, or nobody of that name has it: the name alone counts
+for c in no-list empty-list unreadable-list no-number no-uid only-alike other-uid; do
+  for end in loop gone; do
+    case "$c-$end" in no-list-*|other-uid-*|*-loop) ;; *) continue ;; esac
+    calm_phone "fork-svc-ui-$c-$end"
+    L=$R/data/system/packages.list
+    uid=10123
+    case $c in
+      no-list) rm "$L" ;;
+      empty-list) : > "$L" ;;
+      unreadable-list) chmod 000 "$L" ;;
+      no-number) sed -i 's/^com\.android\.systemui 10123/com.android.systemui 10123x/' "$L" ;;
+      no-uid) sed -i 's/^com\.android\.systemui .*/com.android.systemui/' "$L" ;;
+      only-alike) sed -i '/^com\.android\.systemui /d' "$L" ;;
+      other-uid) uid=1000 ;;
+    esac
+    other=""
+    # the app whose package only looks like SystemUI runs a process of that name all the time
+    [ "$c" = only-alike ] && { other=99999900; STUB_R=$R "$R/stat" 99999900 S 5 777 10200; }
+    turns $UI 99999980 $uid 3 "$other" "" 20 99999990
+    [ "$end" = gone ] && echo '[ "$n" = 20 ] && rm -r "$STUB_R/proc/99999980" "$STUB_R/pid.com.android.systemui"' > "$R/at"
+    STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+    check "uid of SystemUI, $c, $end: calm before it, the polls start no process" nothing_started 3 20
+    if [ "$end" = loop ]; then
+      check "uid of SystemUI, $c: a crash loop is seen" rescued "SystemUI crash loop (3 restarts in 60s)"
+    else
+      check "uid of SystemUI, $c: SystemUI gone for good is seen" rescued "SystemUI not running for 30s"
+    fi
+  done
+done
+
+# app_zygote NAME BITS FROM ORDER UID [PPID [COMM]] - calm_phone with a 32- or 64-bit zygote on which a process
+# named zygote64 ends at six polls, from the third on, and comes again
+app_zygote() {
+  calm_phone "$1"
+  count_from "$3"
+  echo "zygote$2" > "$R/ro.zygote"
+  z=99999990
+  [ "$2" = 32 ] && { mv "$R/pid.zygote64" "$R/pid.zygote"; z=""; }
+  if [ "$4" = first ]; then
+    turns zygote64 99999900 "$5" 6 "" "$z" 3 "$6" "$7"
+  else
+    turns zygote64 99999900 "$5" 6 "$z" "" 3 "$6" "$7"
+  fi
+  STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+}
+for from in "Boot completed" "Good boot" "Setup trusted"; do
+  for bits in 32 64; do
+    app_zygote "fork-svc-app-zygote-$bits-${from%% *}" $bits "$from" first 10200
+    check "an app's process named zygote64 with parent 1, $bits-bit phone, comes and goes after \"$from\": no restart, no rescue" undisturbed
+  done
+done
+# spaces in the thread name move the fields of stat, and the name stands in status before the real lines
+TAB=$(printf '\t')
+app_zygote fork-svc-app-zygote-spaces 64 "Boot completed" first 10200 500 "a S 1 b"
+check "an app's process named zygote64, parent 500, spaces in its thread name: no restart, no rescue" undisturbed
+app_zygote fork-svc-root-zygote-spaces 64 "Boot completed" first 0 500 "a S 1 b"
+check "a root process named zygote64, parent 500, spaces in its thread name: no restart, no rescue" undisturbed
+app_zygote fork-svc-app-zygote-uid-name 64 "Boot completed" first 10200 1 "Uid:${TAB}0 S 1 x"
+check "an app's process named zygote64, thread name like the line of uid 0: no restart, no rescue" undisturbed
+app_zygote fork-svc-root-zygote-ppid-name 64 "Boot completed" first 0 500 "PPid:${TAB}1 S 1 x"
+check "a root process named zygote64, parent 500, thread name like the line of parent 1: no restart, no rescue" undisturbed
+
+app_zygote fork-svc-app-zygote-last 64 "Boot completed" last 10200
+check "an app's process named zygote64, named after the zygote, comes and goes: no restart, no rescue" undisturbed
+for order in first last; do
+  app_zygote "fork-svc-zygote-children-$order" 64 "Boot completed" $order 0 99999990
+  check "children of the zygote, named $order, come and go: no restart, no rescue" undisturbed
+  app_zygote "fork-svc-zygote-ended-$order" 64 "Boot completed" $order gone
+  check "processes named zygote64 that ended before they are looked at, named $order: no restart, no rescue" undisturbed
+done
+
+# the zygote itself restarts in the 60 s after the boot: ZYGOTE_MAX_RESTARTS (4) is a loop, one less is not
+for times in 4 3; do
+  calm_phone "fork-svc-zygote-window-$times"
+  count_from "Boot completed"
+  turns zygote64 99999990 0 $times "" "" 3
+  STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+  if [ $times = 4 ]; then
+    check "zygote restarts 4 times in the 60 s after the boot: rescue" rescued "zygote crash loop (4 restarts)"
+  else
+    check "zygote restarts 3 times in the 60 s after the boot: logged, good boot, no rescue" sh -c 'grep -q "Zygote restarted (3)" "$1" && grep -q "Good boot" "$1" && ! grep -q "FAILURE\|RESCUE" "$1"' sh "$DATA/bp.log"
+  fi
+done
+# on a 32-bit phone an app's process named zygote64 stays while the zygote restarts
+for c in "Boot completed|zygote crash loop (4 restarts)" "Setup trusted|soft reboot loop (4 zygote restarts in 5 min)"; do
+  from=${c%|*}
+  calm_phone "fork-svc-app-zygote-hides-${from%% *}"
+  count_from "$from"
+  echo zygote32 > "$R/ro.zygote"
+  STUB_R=$R "$R/stat" 99999900 S 5 777 10200
+  echo 99999900 > "$R/pid.zygote64"
+  turns zygote 99999990 0 4 "" "" 3
+  STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+  check "the 32-bit zygote restarts 4 times after \"$from\", an app's process named zygote64 there: rescue" rescued "${c#*|}"
+done
+
+# the old pid of the zygote belongs to another program before the new zygote is there
+calm_phone fork-svc-zygote-pid-reused
+cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && { rm "$STUB_R/pid.zygote64"; "$STUB_R/stat" 99999990 S 5 888 10201 500; }
+[ "$n" = 25 ] && { "$STUB_R/stat" 99999991 S 5 999 0; echo 99999991 > "$STUB_R/pid.zygote64"; }
+[ "$n" = 26 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.26"
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "zygote away and its pid reused: seen when it is back" has "$R/log.26" "Soft reboot detected (1 in the last 5 min)"
+
+# bp.sh names and signals the same processes
+calm_phone fork-cli-status-pids
+STUB_R=$R "$R/stat" 99999970 S 5 777 1010123 99999990
+echo "99999980 99999970" > "$R/pid.$UI"
+run bp.sh status
+check "status: SystemUI of both users and the zygote" sh -c 'grep -qx "systemui_pid=99999980 99999970" "$1" && grep -qx zygote_pid=99999990 "$1"' sh "$R/out"
+rm "$R/data/system/packages.list"
+run bp.sh status
+check "status, uid of SystemUI not known: every process of that name" grep -qx "systemui_pid=99999980 99999970" "$R/out"
+calm_phone fork-cli-status-app-pids
+STUB_R=$R "$R/stat" 99999900 S 5 777 10200
+STUB_R=$R "$R/stat" 99999901 S 5 777 10200
+echo "99999900 99999980" > "$R/pid.$UI"
+echo "99999901 99999990" > "$R/pid.zygote64"
+run bp.sh status
+check "status: an app's process named like SystemUI is not named" grep -qx systemui_pid=99999980 "$R/out"
+check "status: an app's process named zygote64 is not named" grep -qx zygote_pid=99999990 "$R/out"
+
+# three sleeps this test started: an app's process and the SystemUI of two users
+calm_phone fork-cli-restart-systemui-app
+"$REAL_SLEEP" 30 & app=$!
+"$REAL_SLEEP" 30 & ui=$!
+"$REAL_SLEEP" 30 & ui10=$!
+STUB_R=$R "$R/stat" $app S 5 777 10200
+STUB_R=$R "$R/stat" $ui S 5 777 10123 99999990
+STUB_R=$R "$R/stat" $ui10 S 5 777 1010123 99999990
+echo "$app $ui $ui10" > "$R/pid.$UI"
+run bp.sh restart-systemui
+rc=$?
+wait "$ui"; urc=$?
+wait "$ui10"; urc10=$?
+# 137 = it ran until this signal 9, 143 = the signal of restart-systemui had ended it
+kill -9 "$app" 2>/dev/null
+wait "$app"; arc=$?
+check "restart-systemui, two users: says so, exits 0, both stopped" sh -c '[ "$(cat "$1")" = "SystemUI restarted." ] && [ "$2" = 0 ] && [ "$3" -gt 128 ] && [ "$4" -gt 128 ]' sh "$R/out" "$rc" "$urc" "$urc10"
+check "restart-systemui: an app's process with the name of SystemUI gets no signal" [ "$arc" = 137 ]
+
 setup fork-svc-soft-reboot-once
 add_mod example_mod
 echo 1 > "$R/boot_completed"
-echo 1 > "$R/zygote.ppid"
 # one new zygote pid after the good boot; the clock of that poll is kept in $R/soft.t
 cat > "$R/pidof" <<'EOF'
 #!/bin/sh
 [ "$1" = zygote64 ] || exit 1
-grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { echo 99999990; exit 0; }
+grep -q "Good boot" "$STUB_R/data/adb/bootloop-protector/bp.log" || { proc_file 99999990 S 5 700 0; echo 99999990; exit 0; }
 [ -e "$STUB_R/soft.t" ] || cp "$STUB_R/clock" "$STUB_R/soft.t"
+rm -rf "$STUB_R/proc/99999990"
+proc_file 99999991 S 5 701 0
 echo 99999991
 EOF
-chmod 755 "$R/pidof"
+# ten polls later the phone goes down
+cat > "$R/sleep" <<'EOF'
+#!/bin/sh
+[ -e "$STUB_R/soft.t" ] || exit 0
+echo >> "$STUB_R/sleeps"
+[ "$(wc -l < "$STUB_R/sleeps")" -lt 10 ] || { rm -rf "$STUB_R/proc"; echo reboot > "$STUB_R/powerctl"; }
+EOF
+chmod 755 "$R/pidof" "$R/sleep"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=10 run service.sh
 check "one soft reboot: logged" has "$DATA/bp.log" "Soft reboot detected (1 in the last 5 min)"
 check "one soft reboot: counted once" [ "$(grep -c "Soft reboot detected" "$DATA/bp.log")" = 1 ]
@@ -2129,7 +2419,9 @@ check "service.sh start, record cannot be written: trust-now refuses" sh -c '[ "
 
 # ---------- the watch loop with real processes ----------
 # zygote and SystemUI are real processes here (their pids in $R/zygote.pid and $R/sysui.pid), so
-# the loop can see by itself that they still run. $R/sleep runs at every sleep of service.sh and
+# the loop can see by itself that they still run. SystemUI has its real files of /proc and its package
+# the uid of these tests; no process of a test is root with the parent 1, so the zygote has files that
+# say so, with its real start time, until it is stopped. $R/sleep runs at every sleep of service.sh and
 # calls $R/event with the number of sleeps since the good boot; pidof counts its calls.
 real_procs() {
   setup "$1"
@@ -2137,16 +2429,24 @@ real_procs() {
   conf SYSTEMUI_MONITOR 1
   conf TRUST_MINUTES 1
   echo 1 > "$R/boot_completed"
-  echo 1 > "$R/zygote.ppid"
+  mkdir -p "$R/proc" "$R/data/system"
+  echo "com.android.systemui $(($(id -u) % 100000)) 0 /data/user_de/0/com.android.systemui platform:privapp:targetSdkVersion=36 3002 0 36 1 @system" > "$R/data/system/packages.list"
   cat > "$R/start" <<EOF
 #!/bin/sh
 "$REAL_SLEEP" 120 > /dev/null 2>&1 &
-echo \$! > "\$STUB_R/\$1.pid"
-echo \$! >> "\$STUB_R/started"
+p=\$!
+echo \$p > "\$STUB_R/\$1.pid"
+echo \$p >> "\$STUB_R/started"
+[ "\$1" = zygote ] || { ln -s /proc/\$p "\$STUB_R/proc/\$p"; exit 0; }
+s=\$(cat /proc/\$p/stat)
+set -- \${s##*") "}
+"$W/bin/proc_file" \$p S 5 "\${20}" 0
 EOF
   cat > "$R/stop" <<'EOF'
 #!/bin/sh
-kill "$(cat "$STUB_R/$1.pid")"
+p=$(cat "$STUB_R/$1.pid")
+kill "$p"
+[ "$1" = zygote ] && rm -r "$STUB_R/proc/$p"
 rm -f "$STUB_R/$1.pid"
 EOF
   cat > "$R/pidof" <<'EOF'
@@ -2169,7 +2469,6 @@ wc -l < "$STUB_R/pidof.calls" > "$STUB_R/pidof.at.$n"
 . "$STUB_R/event"
 EOF
   cat > "$R/event"
-  ln -s /proc "$R/proc"
   chmod 755 "$R/start" "$R/stop" "$R/pidof" "$R/sleep"
   STUB_R=$R "$R/start" zygote
   STUB_R=$R "$R/start" sysui
