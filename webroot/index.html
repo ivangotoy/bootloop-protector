@@ -595,14 +595,14 @@ function iconColor(s) {
 }
 function card(kind, key, name, sub, state, allow) {
   var self = state === 'self', b = BADGES[state] || [state.toUpperCase(), 'dim'];
-  var cls = 'card st-' + state + (allow === '1' && state !== 'rescued' && state !== 'new' && state !== 'changed' ? ' st-keep' : '');
+  var cls = 'card st-' + esc(state) + (allow === '1' && state !== 'rescued' && state !== 'new' && state !== 'changed' ? ' st-keep' : '');
   var right = self ? '<div class="lock">always on</div>'
     : '<div class="spinner"></div><div class="toggle-wrap"><label class="toggle"><input type="checkbox" ' + (allow === '1' ? 'checked' : '') +
       ' data-kind="' + kind + '" data-key="' + esc(key) + '" onchange="toggleAllow(this)"><span class="slider"></span></label><div class="toggle-cap">never disable</div></div>';
   return '<div class="' + cls + '"><div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="' + iconColor(state) + '" stroke-width="1.7" stroke-linejoin="round">' +
     (self ? ICON_SELF : kind === 'script' ? ICON_SCR : ICON_MOD) + '</svg></div>' +
     '<div class="card-body"><div class="card-name">' + esc(name) + '</div><div class="card-key">' + esc(sub) + '</div>' +
-    '<span class="badge ' + b[1] + '">' + b[0] + '</span>' + (allow === '1' && !self ? '<span class="badge teal">KEPT ON RESCUE</span>' : '') +
+    '<span class="badge ' + b[1] + '">' + esc(b[0]) + '</span>' + (allow === '1' && !self ? '<span class="badge teal">KEPT ON RESCUE</span>' : '') +
     '</div>' + right + '</div>';
 }
 // Modules and scripts are read in parallel; a second call while one runs is skipped

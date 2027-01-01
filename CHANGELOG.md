@@ -21,6 +21,13 @@
   good too soon
 - Releases (fork build): the command that ends what the build left running was refused by the kill of the
   build image and the error was hidden; it works now, and a kill that fails stops the release
+- A boot script or module whose name holds the two characters \t or \n is switched off by a rescue and comes
+  back with Restore also when the shell is mksh (the sh of Android); before, such a script kept running
+- WebUI Modules, bp.sh modules and scripts: a tab, line feed, \t or markup in a name no longer forges the state
+  of an item or runs as part of the page; a tab or line feed in a folder or file name is shown as a space
+- save-log: the file name ends in 8 random hex digits (bootloop-protector-DATE-TIME-RANDOM.log) and only a new
+  file is written; before, an app could make the file first and read the report, or a folder of that name
+  got the answer "Saved" with nothing saved
 
 ## v1.7
 

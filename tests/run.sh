@@ -1145,6 +1145,56 @@ else
   skip "modules and scripts, echo as in mksh (needs mksh or bash)"
 fi
 
+# the same echo on the way of a rescue: a script or module folder whose name holds \t or \n is switched off,
+# recorded and brought back under its own name, and trusted like any other
+if [ -n "$E_SH" ]; then
+  _run_sh=$RUN_SH
+  # bs_on, bs_off - the two scripts with a backslash and the ordinary one all run, or none of them
+  bs_on() { executable 'a\tb.sh' && executable 'a\nb.sh' && executable plain.sh; }
+  bs_off() { not executable 'a\tb.sh' && not executable 'a\nb.sh' && not executable plain.sh; }
+  setup cli-rescue-backslash
+  RUN_SH=$E_SH
+  add_script 'a\tb.sh'
+  add_script 'a\nb.sh'
+  add_script plain.sh
+  run bp.sh disable-all
+  check "rescue, echo as in mksh: scripts with a backslash sequence in the name switched off" bs_off
+  printf 'script:%s\n' "$ADB/service.d/a\\nb.sh" "$ADB/service.d/a\\tb.sh" "$ADB/service.d/plain.sh" > "$R/want"
+  check "rescue, echo as in mksh: rescue.list names each script as it stands" sh -c 'sort "$1" | cmp -s - "$2"' sh "$DATA/state/rescue.list" "$R/want"
+  check "rescue, echo as in mksh: the log names the script as it stands" has "$DATA/bp.log" "  disabled script $ADB/service.d/a\\tb.sh"
+  run bp.sh restore-item "script:$ADB/service.d/a\\tb.sh"
+  check "restore-item, echo as in mksh: that script back, named as it stands" sh -c '[ -x "$1" ] && grep -Fxq "$3" "$2"' sh "$ADB/service.d/a\\tb.sh" "$R/out" 'Re-enabled a\tb.sh. Reboot to apply.'
+  run bp.sh restore
+  check "restore, echo as in mksh: scripts with a backslash sequence in the name back" bs_on
+
+  setup pfd-level1-backslash
+  add_script 'a\tb.sh'
+  add_mod example_a 'v1\t0'
+  # trusted by a shell whose echo keeps backslashes, as service.sh runs on the phone
+  RUN_SH=$_run_sh
+  trust
+  RUN_SH=$E_SH
+  run bp.sh scripts
+  check "scripts, echo as in mksh: trusted script with a backslash sequence in the name" hasx "$R/out" "service.d	a\\tb.sh	$ADB/service.d/a\\tb.sh	trusted	0"
+  run bp.sh modules
+  check "modules, echo as in mksh: a backslash sequence in the version: trusted in every shell" hasx "$R/out" "example_a	Example example_a	v1\\t0	trusted	0"
+  add_mod 'example_b\tx'
+  echo 3 > "$DATA/state/attempts"
+  run post-fs-data.sh
+  check "level 1, echo as in mksh: new module with a backslash sequence in the folder name disabled, the trusted items kept" sh -c '[ -f "$1/modules/example_b\\tx/disable" ] && [ ! -e "$1/modules/example_a/disable" ] && [ -x "$1/service.d/a\\tb.sh" ]' sh "$ADB"
+  check "level 1, echo as in mksh: module card names the module as it stands" has "$MOD/module.prop" ': example_b\tx disabled (level 1)'
+
+  setup svc-backslash
+  add_script 'a\tb.sh'
+  conf TRUST_MINUTES 1
+  echo 1 > "$R/boot_completed"
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=30 run service.sh
+  check "service, echo as in mksh: script with a backslash sequence in the name trusted" has "$DATA/state/baseline" "script:$ADB/service.d/a\\tb.sh "
+  RUN_SH=$_run_sh
+else
+  skip "rescue of names with a backslash, echo as in mksh (needs mksh or bash)"
+fi
+
 # ---------- fallback and refusal branches (fork rows) ----------
 
 setup fork-pfd-gaveup-watch

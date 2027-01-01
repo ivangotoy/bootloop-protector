@@ -79,7 +79,10 @@ cmd_modules() {
         esac
       fi
     fi
-    echo "$id$T${name:-$id}$T$ver$T$state$T$allow"
+    # one line of five columns: a tab or line feed in a folder name is shown as a space (the state is that of the real name)
+    id=${id//$T/ }
+    id=${id//$NL/ }
+    printf '%s\n' "$id$T${name:-$id}$T$ver$T$state$T$allow"
   done
 }
 
@@ -106,7 +109,12 @@ cmd_scripts() {
           *) state=new ;;
         esac
       fi
-      echo "${d##*/}$T$n$T$s$T$state$T$allow"
+      # as in cmd_modules
+      n=${n//$T/ }
+      n=${n//$NL/ }
+      s=${s//$T/ }
+      s=${s//$NL/ }
+      printf '%s\n' "${d##*/}$T$n$T$s$T$state$T$allow"
     done
   done
 }
@@ -217,7 +225,7 @@ case "$1" in
     # one list line: a line break would match several lines
     case "$item" in *"$NL"*) echo "Bad item"; exit 1 ;; module:?*|script:/?*) ;; *) echo "Bad item"; exit 1 ;; esac
     if [ ! -s "$BP_STATE/rescue.list" ] || ! grep -Fxq -e "$item" "$BP_STATE/rescue.list"; then
-      echo "Not waiting for Restore: ${item#*:}"
+      printf '%s\n' "Not waiting for Restore: ${item#*:}"
       exit 1
     fi
     on=0
@@ -225,7 +233,7 @@ case "$1" in
       module:*)
         name=${item#module:}
         if [ -f "$MODULES_DIR/$name/disable" ]; then
-          rm -f "$MODULES_DIR/$name/disable" || { echo "Could not switch on $name"; exit 1; }
+          rm -f "$MODULES_DIR/$name/disable" || { printf '%s\n' "Could not switch on $name"; exit 1; }
           on=1
         fi
         ;;
@@ -233,7 +241,7 @@ case "$1" in
         s=${item#script:}
         name=${s##*/}
         if [ -f "$s" ] && [ ! -x "$s" ]; then
-          chmod 755 "$s" || { echo "Could not switch on $name"; exit 1; }
+          chmod 755 "$s" || { printf '%s\n' "Could not switch on $name"; exit 1; }
           on=1
         fi
         ;;
@@ -261,7 +269,7 @@ case "$1" in
     fi
     bp_log "Restore of one item: $item ($on re-enabled)"
     refresh_desc
-    echo "$msg"
+    printf '%s\n' "$msg"
     ;;
 
   dismiss)
@@ -310,7 +318,7 @@ case "$1" in
     take_snapshot "$BP_STATE/trust" || { echo "Could not write the trusted setup"; exit 1; }
     while IFS= read -r line; do
       case "$line" in script:*) k=$line ;; *) k=${line% *} ;; esac
-      case "$RAN" in *"$NL$k$NL"*) echo "$line" ;; esac
+      case "$RAN" in *"$NL$k$NL"*) printf '%s\n' "$line" ;; esac
     done < "$BP_STATE/trust" | cat > "$BP_STATE/baseline.tmp" &&
       late=$(( $(wc -l < "$BP_STATE/trust") - $(wc -l < "$BP_STATE/baseline.tmp") )) &&
       mv -f "$BP_STATE/baseline.tmp" "$BP_STATE/baseline" ||
@@ -359,13 +367,20 @@ case "$1" in
       [ -d "$d" ] && { dir=$d; break; }
     done
     [ -n "$dir" ] || { echo "Download folder not found"; exit 1; }
-    f="$dir/bootloop-protector-$(date '+%Y%m%d-%H%M%S').log"
+    # a random part: an app knows the time and could make the file before, to own it and read the report
+    rnd=$(cut -c 1-8 /proc/sys/kernel/random/uuid 2>/dev/null)
+    [ -n "$rnd" ] || { echo "Could not write to $dir"; exit 1; }
+    f="$dir/bootloop-protector-$(date '+%Y%m%d-%H%M%S')-$rnd.log"
     root=""
     [ -d "$ADB/ksu" ] && root="$root KernelSU/SukiSU"
     [ -d "$ADB/ap" ] && root="$root APatch"
     [ -d "$ADB/magisk" ] && root="$root Magisk"
     umask 022
+    # only a new file is written (set -C), made stays 0 when the name is taken
+    set -C
+    made=0
     {
+      made=1
       echo "Bootloop Protector $(prop_get "$MODDIR" version) - saved $(date '+%Y-%m-%d %H:%M:%S')"
       echo "Device : $(getprop ro.product.manufacturer) $(getprop ro.product.model)"
       echo "Android: $(getprop ro.build.version.release) (SDK $(getprop ro.build.version.sdk))"
@@ -390,17 +405,18 @@ case "$1" in
       echo "== modules (id, version, state, never disable) =="
       # empty fields become "-" so read does not merge the tabs
       cmd_modules | sed -e "s/$T$T/$T-$T/g" -e "s/$T$T/$T-$T/g" | while IFS="$T" read -r id name ver st al; do
-        echo "  $id  $ver  $st$([ "$al" = 1 ] && echo '  never-disable')"
+        printf '%s\n' "  $id  $ver  $st$([ "$al" = 1 ] && echo '  never-disable')"
       done
       echo ""
       echo "== scripts (folder, name, state) =="
       cmd_scripts | sed -e "s/$T$T/$T-$T/g" -e "s/$T$T/$T-$T/g" | while IFS="$T" read -r fo n p st al; do
-        echo "  $fo/$n  $st$([ "$al" = 1 ] && echo '  never-disable')"
+        printf '%s\n' "  $fo/$n  $st$([ "$al" = 1 ] && echo '  never-disable')"
       done
       echo ""
       echo "== log =="
       cat "$BP_LOG.old" "$BP_LOG" 2>/dev/null
-    } > "$f" 2>/dev/null
+    } 2>/dev/null > "$f"
+    [ "$made" = 1 ] || { echo "Could not write to $dir"; exit 1; }
     [ -s "$f" ] || { rm -f "$f" 2>/dev/null; echo "Could not write to $dir"; exit 1; }
     chmod 644 "$f" 2>/dev/null
     echo "Saved to Download/${f##*/}"

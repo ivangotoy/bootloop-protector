@@ -65,7 +65,8 @@ bp_log() {
   fi
   stamp=$(date '+%Y-%m-%d %H:%M:%S')
   case "$stamp" in 19*) stamp="(clock not set)    " ;; esac
-  echo "$stamp [${BP_STAGE:-cli}] $*" >> "$BP_LOG"
+  # printf where a name or version from outside is printed: the echo of mksh turns \t and \n in it into a tab and a line feed
+  printf '%s\n' "$stamp [${BP_STAGE:-cli}] $*" >> "$BP_LOG"
 }
 
 # ---------- config and state ----------
@@ -177,7 +178,7 @@ mod_fp() {
   (
     cd "$1" 2>/dev/null || exit 0
     read_props .
-    echo "$P_VCODE|$P_VERSION"
+    printf '%s\n' "$P_VCODE|$P_VERSION"
     set --
     for f in post-fs-data.sh post-mount.sh service.sh boot-completed.sh system.prop sepolicy.rule; do
       [ -f "$f" ] && set -- "$@" "$f"
@@ -193,7 +194,7 @@ list_scripts() {
   for d in $SCRIPT_DIRS; do
     [ -d "$d" ] || continue
     for s in "$d"/* "$d"/.[!.]* "$d"/..?*; do
-      [ -f "$s" ] && [ -x "$s" ] && echo "$s"
+      [ -f "$s" ] && [ -x "$s" ] && printf '%s\n' "$s"
     done
   done
 }
@@ -209,10 +210,10 @@ take_snapshot() {
     id="${m##*/}"
     [ "$id" = "$BP_ID" ] && continue
     [ -f "$m/disable" ] || [ -f "$m/remove" ] && continue
-    echo "module:$id $(mod_fp "$m")"
+    printf '%s\n' "module:$id $(mod_fp "$m")"
   done
   list_scripts | while IFS= read -r s; do
-    echo "script:$s $(cksum < "$s" | cut -d' ' -f1)"
+    printf '%s\n' "script:$s $(cksum < "$s" | cut -d' ' -f1)"
   done
   } | cat > "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$1"
@@ -227,7 +228,7 @@ disable_module() {
   [ -f "$m/disable" ] && return 1
   # Record first, then disable: if the rescue is cut off in between, Restore
   # still knows about it (Restore skips items that are not really disabled)
-  echo "module:$1" >> "$BP_STATE/rescue.list"
+  printf '%s\n' "module:$1" >> "$BP_STATE/rescue.list"
   touch "$m/disable" || return 1
   bp_log "  disabled module $1"
   # counted by whether it was switched off, not by whether the log line was written
@@ -237,7 +238,7 @@ disable_module() {
 disable_script() {
   [ -f "$1" ] && [ -x "$1" ] || return 1
   if script_allowed "$1"; then bp_log "  keep script $1 (allowed)"; return 1; fi
-  echo "script:$1" >> "$BP_STATE/rescue.list"
+  printf '%s\n' "script:$1" >> "$BP_STATE/rescue.list"
   chmod 644 "$1" || return 1
   bp_log "  disabled script $1"
   return 0
@@ -247,7 +248,7 @@ disable_script() {
 metamodule_id() {
   _t=$(readlink "$ADB/metamodule" 2>/dev/null)
   _t=${_t%/}
-  echo "${_t##*/}"
+  printf '%s\n' "${_t##*/}"
 }
 
 # rescue LEVEL REASON
@@ -401,7 +402,7 @@ set_desc() {
   [ -f "$prop" ] || return 0
   # module.prop is only overwritten when the temp copy was written
   grep -v '^description=' "$prop" > "$prop.tmp" &&
-  echo "description=$1" >> "$prop.tmp" &&
+  printf '%s\n' "description=$1" >> "$prop.tmp" &&
   cat "$prop.tmp" > "$prop"
   rm -f "$prop.tmp"
 }

@@ -47,7 +47,7 @@ for m in "$MODULES_DIR"/*/; do
   [ -d "$m" ] || continue
   [ -f "$m/disable" ] || [ -f "$m/remove" ] || ran="${ran}module:${m##*/}$NL"
 done
-ran="$ran$(list_scripts | while IFS= read -r s; do echo "script:$s $(cksum < "$s" | cut -d' ' -f1)"; done)$NL"
+ran="$ran$(list_scripts | while IFS= read -r s; do printf '%s\n' "script:$s $(cksum < "$s" | cut -d' ' -f1)"; done)$NL"
 # kept for bp.sh trust-now under this boot's id (a record of an older boot does not count);
 # a record that cannot be written is removed, so trust-now refuses instead of guessing
 { echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; printf '%s' "$ran" | grep -v '^$'; } | cat > "$BP_STATE/ran.tmp" &&
@@ -214,7 +214,7 @@ take_snapshot "$BP_STATE/candidate"
 if [ -f "$BP_STATE/candidate" ]; then
   while IFS= read -r line; do
     case "$line" in script:*) k=$line ;; *) k=${line% *} ;; esac
-    case "$ran" in *"$NL$k$NL"*) echo "$line" ;; esac
+    case "$ran" in *"$NL$k$NL"*) printf '%s\n' "$line" ;; esac
   done < "$BP_STATE/candidate" | cat > "$BP_STATE/candidate.tmp" &&
     mv -f "$BP_STATE/candidate.tmp" "$BP_STATE/candidate" || rm -f "$BP_STATE/candidate" "$BP_STATE/candidate.tmp"
 fi
