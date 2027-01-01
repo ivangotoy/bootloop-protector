@@ -89,6 +89,9 @@ case "$1" in
   init.svc.zygote) if [ -f "$STUB_R/zygote.svc" ]; then cat "$STUB_R/zygote.svc"; else echo running; fi ;;
   # boot mode (charger = charging while switched off) from $STUB_R/bootmode, none when it is missing
   ro.bootmode) cat "$STUB_R/bootmode" 2>/dev/null ;;
+  # 1 = the owner held Power in charger mode and init went on into the full boot, from
+  # $STUB_R/from_charger, none when it is missing
+  sys.boot_from_charger_mode) cat "$STUB_R/from_charger" 2>/dev/null ;;
   # build fingerprint from $STUB_R/fingerprint, none when it is missing
   ro.build.fingerprint) cat "$STUB_R/fingerprint" 2>/dev/null ;;
   # which zygotes the phone has (zygote64_32 = two) from $STUB_R/ro.zygote, none when it is missing
@@ -119,8 +122,17 @@ cat > "$W/bin/touch" <<EOF
 [ -f "\$STUB_R/touch.fail" ] && exit 1
 exec "$REAL_TOUCH" "\$@"
 EOF
-# sleep returns at once; a test sees each one through $STUB_R/sleep
-printf '#!/bin/sh\n[ -x "$STUB_R/sleep" ] && exec "$STUB_R/sleep" "$@"\nexit 0\n' > "$W/bin/sleep"
+# sleep returns at once; a test sees each one through $STUB_R/sleep. The seconds since the start of
+# the phone ($STUB_R/proc/uptime) go on by STUB_TICK in each, as the clock does per date +%s
+cat > "$W/bin/sleep" <<'EOF'
+#!/bin/sh
+if [ -f "$STUB_R/proc/uptime" ]; then
+  read -r up idle < "$STUB_R/proc/uptime"
+  case "$up" in [0-9]*) echo "$((${up%%.*} + ${STUB_TICK:-$1})).${up#*.} $idle" > "$STUB_R/proc/uptime" ;; esac
+fi
+[ -x "$STUB_R/sleep" ] && exec "$STUB_R/sleep" "$@"
+exit 0
+EOF
 cat > "$W/bin/sync" <<'EOF'
 #!/bin/sh
 # help text from $STUB_R/sync.help when a test sets one; every sync is logged,
@@ -165,12 +177,13 @@ setup() {
   ADB="$R/data/adb"
   MOD="$ADB/modules/bootloop-protector"
   DATA="$ADB/bootloop-protector"
-  mkdir -p "$MOD" "$DATA/state" "$ADB/service.d"
+  mkdir -p "$MOD" "$DATA/state" "$ADB/service.d" "$R/proc"
   cp "$REPO/module.prop" "$MOD/module.prop"
   cp "$REPO/defaults/config" "$REPO/defaults/allowed-modules.txt" "$REPO/defaults/allowed-scripts.txt" "$DATA/"
   conf VOLKEY_RESCUE 0
   conf SYSTEMUI_MONITOR 0
   echo 1700000000 > "$R/clock"
+  echo "15.23 40.10" > "$R/proc/uptime"
   : > "$R/calls"
 }
 
@@ -261,6 +274,33 @@ run post-fs-data.sh
 check "post-fs-data, charger mode: boot not counted" [ "$(state attempts)" = 3 ]
 check "post-fs-data, charger mode at the limit: no rescue, no reboot" sh -c '[ ! -e "$1/modules/example_mod/disable" ] && [ ! -e "$1/bootloop-protector/state/rescue.list" ] && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB" "$R/calls"
 check "post-fs-data, charger mode: logged, card and counter file untouched" sh -c 'grep -q "Charger mode (phone switched off) - boot not counted" "$1" && ! grep -q "^description=⏳" "$2" && ! grep -q "^sync" "$3"' sh "$DATA/bp.log" "$MOD/module.prop" "$R/calls"
+
+# only sys.boot_from_charger_mode=1 is a full boot: any other answer is charger mode
+for c in 0 true; do
+  setup "pfd-charger-from-$c"
+  add_mod example_mod
+  echo 3 > "$DATA/state/attempts"
+  echo charger > "$R/bootmode"
+  echo "$c" > "$R/from_charger"
+  run post-fs-data.sh
+  check "post-fs-data, charger mode, sys.boot_from_charger_mode $c: logged, not counted, no rescue, no reboot" sh -c 'grep -q "Charger mode (phone switched off) - boot not counted" "$1/bootloop-protector/bp.log" && [ "$(cat "$1/bootloop-protector/state/attempts")" = 3 ] && [ ! -e "$1/modules/example_mod/disable" ] && ! grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB" "$R/calls"
+done
+
+# Power held in charger mode: the full boot goes on in the same kernel, ro.bootmode stays charger.
+# It is a boot like any other: counted, and rescued at the limit
+setup pfd-from-charger
+echo charger > "$R/bootmode"
+echo 1 > "$R/from_charger"
+run post-fs-data.sh
+check "post-fs-data, full boot from charger mode: counted as attempt 1" [ "$(state attempts)" = 1 ]
+check "post-fs-data, full boot from charger mode: card shows booting, not logged as charger mode" sh -c 'grep -qx "description=⏳ Booting... (attempt 1 of 3 allowed)" "$1" && ! grep -q "Charger mode" "$2"' sh "$MOD/module.prop" "$DATA/bp.log"
+setup pfd-from-charger-loop
+add_mod example_mod
+echo 3 > "$DATA/state/attempts"
+echo charger > "$R/bootmode"
+echo 1 > "$R/from_charger"
+run post-fs-data.sh
+check "post-fs-data, full boot from charger mode above the limit: rescue, reboots" sh -c '[ -e "$1" ] && grep -q "setprop sys.powerctl reboot" "$2"' sh "$ADB/modules/example_mod/disable" "$R/calls"
 
 for c in empty zeros nul 08 junk; do
   setup "pfd-state-$c"
@@ -2123,6 +2163,189 @@ for c in none refused; do
   [ "$c" = none ] && check "restart-systemui, no SystemUI: no restart logged as asked" not has "$DATA/bp.log" "SystemUI restart asked by hand"
 done
 
+# ---------- the two waits of service.sh, measured ----------
+# timed NAME [UPTIME] - a phone where only sleep takes time: the seconds asked for (STUB_NAP more when
+# the phone itself sleeps), on the clock and in /proc/uptime (UPTIME at the start) alike. $R/event runs
+# in each sleep: "at N" is true in the one that reaches second N, set_clock and set_uptime change what
+# the phone answers. $R/el = the second the script ended in, $R/good.el = the second of the good boot;
+# the phone goes down after the good boot (not while $R/stay is there), and at second STUB_END.
+timed() {
+  setup "$1"
+  add_mod example_mod
+  conf BOOT_TIMEOUT 60
+  echo 1 > "$DATA/state/attempts"
+  echo "${2:-15}" > "$R/up0"
+  echo "${2:-15}.23 40.10" > "$R/proc/uptime"
+  echo 0 > "$R/el"
+  : > "$R/event"
+  cat > "$R/sleep" <<'EOF'
+#!/bin/sh
+cd "$STUB_R" || exit 1
+read -r last < el
+el=$((last + $1 + ${STUB_NAP:-0}))
+echo "$el" > el
+at() { [ "$last" -lt "$1" ] && [ "$el" -ge "$1" ]; }
+set_clock() { echo "$1" > clock; }
+set_uptime() { read -r up0 < up0; echo "$((up0 + el)).23 40.10" > proc/uptime; }
+read -r t < clock
+set_clock $((t + el - last))
+# a file that a test took away or filled with something else stays so
+up=""
+[ -f proc/uptime ] && read -r up < proc/uptime
+case "$up" in [0-9]*) set_uptime ;; esac
+if [ ! -e good.el ] && grep -qs "Good boot" data/adb/bootloop-protector/bp.log; then
+  echo "$last" > good.el
+  [ -e stay ] || echo reboot > powerctl
+fi
+[ "$el" -ge "${STUB_END:-300}" ] && echo reboot > powerctl
+. ./event
+exit 0
+EOF
+  chmod 755 "$R/sleep"
+}
+timed_run() { STUB_TICK=0 STUB_SHUTDOWN_AFTER=100000 run service.sh; }
+# within FILE LOW HIGH - the second in $R/FILE
+within() { _v=$(cat "$R/$1" 2>/dev/null); [ "${_v:-0}" -ge "$2" ] && [ "${_v:-0}" -le "$3" ]; }
+# stuck SECONDS - the boot that did not complete was ended by a reboot then, or one poll (2 s) later
+stuck() { rebooted && has "$DATA/bp.log" "Boot did not complete in $1s" && within el "$1" $(($1 + 2)); }
+
+# the clock is right from the start; the kernel may have been up for hours (charging) before the boot
+timed time-stuck 30000
+timed_run
+check "boot wait, 60 s: a stuck boot is rebooted at 60 s, not before" stuck 60
+check "boot wait, 60 s: nothing on stderr" [ ! -s "$R/out" ]
+timed time-good 30000
+echo 'at 30 && echo 1 > boot_completed' > "$R/event"
+timed_run
+check "boot wait: says how long the boot took" has "$DATA/bp.log" "Boot completed in 30s"
+check "after the boot: good after 60 s, not before" within good.el 90 93
+check "after the boot: good boot, nothing on stderr, no reboot" sh -c '[ ! -s "$1/out" ] && ! grep -q "setprop sys.powerctl reboot" "$1/calls"' sh "$R"
+
+# the phone sleeps 18 s in each poll: time counts, not the number of polls
+timed time-stuck-nap
+STUB_NAP=18 timed_run
+check "boot wait, the phone sleeps in between: that time counts" sh -c 'grep -q "Boot did not complete in 60s" "$1/data/adb/bootloop-protector/bp.log" && [ "$(cat "$1/el")" -ge 60 ] && [ "$(cat "$1/el")" -le 80 ]' sh "$R"
+
+# full boot from charger mode: watched like any other
+for c in stuck good; do
+  timed "svc-from-charger-$c" 30000
+  echo charger > "$R/bootmode"
+  echo 1 > "$R/from_charger"
+  [ "$c" = good ] && echo 'at 30 && echo 1 > boot_completed' > "$R/event"
+  timed_run
+  if [ "$c" = stuck ]; then
+    check "service, full boot from charger mode: a stuck boot is rebooted at 60 s" stuck 60
+  else
+    check "service, full boot from charger mode: good boot, attempts reset, not logged as charger mode" sh -c 'grep -q "Good boot" "$1/bp.log" && [ "$(cat "$1/state/attempts")" = 0 ] && ! grep -q "Charger mode" "$1/bp.log"' sh "$DATA"
+  fi
+done
+for c in 0 true; do
+  timed "svc-charger-from-$c"
+  echo charger > "$R/bootmode"
+  echo "$c" > "$R/from_charger"
+  (cd "$DATA/state" && cksum -- *) > "$R/state.before"
+  timed_run
+  (cd "$DATA/state" && cksum -- *) > "$R/state.after"
+  check "service, charger mode, sys.boot_from_charger_mode $c: logged, not watched, no state changed" sh -c 'grep -q "Charger mode (phone switched off) - not watching this boot" "$1/data/adb/bootloop-protector/bp.log" && [ "$(cat "$1/el")" = 0 ] && cmp -s "$1/state.before" "$1/state.after" && ! grep -q "setprop sys.powerctl reboot" "$1/calls"' sh "$R"
+done
+
+# the clock is set while the boot is waited for (second 6) or in the 60 s after it (second 12):
+# forward = 1970 to now, back = one hour
+for c in forward back; do
+  if [ "$c" = forward ]; then from=20 to=1700000000; else from=1700003600 to=1700000000; fi
+  timed "time-clock-$c-good"
+  echo "$from" > "$R/clock"
+  printf 'at 6 && set_clock %s\nat 30 && echo 1 > boot_completed\n' "$to" > "$R/event"
+  timed_run
+  check "clock set $c during the boot: a healthy boot is good, no reboot" sh -c 'grep -q "Good boot" "$1/data/adb/bootloop-protector/bp.log" && ! grep -q "Boot did not complete" "$1/data/adb/bootloop-protector/bp.log" && ! grep -q "setprop sys.powerctl reboot" "$1/calls"' sh "$R"
+  check "clock set $c during the boot: says how long the boot took" has "$DATA/bp.log" "Boot completed in 30s"
+  timed "time-clock-$c-stuck"
+  echo "$from" > "$R/clock"
+  echo "at 6 && set_clock $to" > "$R/event"
+  timed_run
+  check "clock set $c during the boot: a stuck boot is rebooted at 60 s" stuck 60
+  timed "time-clock-$c-window"
+  echo "$from" > "$R/clock"
+  echo 1 > "$R/boot_completed"
+  echo "at 12 && set_clock $to" > "$R/event"
+  timed_run
+  check "clock set $c after the boot: good after 60 s, not before and not later" within good.el 60 63
+done
+timed time-clock-forward-update
+echo 20 > "$R/clock"
+echo example/build/b > "$R/fingerprint"
+echo example/build/a > "$DATA/state/fingerprint"
+echo 'at 6 && set_clock 1700000000' > "$R/event"
+STUB_END=1000 timed_run
+check "clock set forward during the first boot after a system update: a stuck boot is rebooted at 900 s" stuck 900
+
+# no number in /proc/uptime: the clock counts
+for c in missing empty text; do
+  for how in stuck good; do
+    timed "time-uptime-$c-$how"
+    case $c in
+      missing) rm "$R/proc/uptime" ;;
+      empty) : > "$R/proc/uptime" ;;
+      text) echo "up 5 min" > "$R/proc/uptime" ;;
+    esac
+    [ "$how" = good ] && echo 'at 30 && echo 1 > boot_completed' > "$R/event"
+    timed_run
+    if [ "$how" = stuck ]; then
+      check "/proc/uptime $c: a stuck boot is rebooted at 60 s" stuck 60
+    else
+      check "/proc/uptime $c: says how long the boot took" has "$DATA/bp.log" "Boot completed in 30s"
+      check "/proc/uptime $c: good 60 s after the boot" within good.el 90 93
+    fi
+    check "/proc/uptime $c, $how boot: nothing on stderr" [ ! -s "$R/out" ]
+  done
+done
+# it can be read only up to second 10, or only from there on: both waits still end, not too early
+for c in lost late; do
+  for how in stuck good; do
+    timed "time-uptime-$c-$how"
+    if [ "$c" = lost ]; then
+      echo 'at 10 && rm proc/uptime' > "$R/event"
+    else
+      rm "$R/proc/uptime"
+      echo 'at 10 && set_uptime' > "$R/event"
+    fi
+    [ "$how" = good ] && echo 1 > "$R/boot_completed"
+    timed_run
+    if [ "$how" = stuck ]; then
+      check "/proc/uptime $c during the boot: a stuck boot is rebooted, not before 60 s" sh -c 'grep -q "setprop sys.powerctl reboot" "$1/calls" && [ "$(cat "$1/el")" -ge 60 ]' sh "$R"
+    else
+      check "/proc/uptime $c after the boot: good boot, not before 60 s" within good.el 60 299
+    fi
+  done
+done
+
+# zygote crash loop and shutdown in the 60 s after the boot, shutdown during the boot
+timed time-window-zygote
+echo 1 > "$R/boot_completed"
+echo 1 > "$R/zygote.ppid"
+cp "$W/fork-svc-zygote-loop/pidof" "$R/pidof"
+timed_run
+check "after the boot: a zygote crash loop in the 60 s is a failure, module disabled, reboots" sh -c 'grep -q "FAILURE: zygote crash loop (4 restarts)" "$1/data/adb/bootloop-protector/bp.log" && ! grep -q "Good boot" "$1/data/adb/bootloop-protector/bp.log" && [ -e "$1/data/adb/modules/example_mod/disable" ] && grep -q "setprop sys.powerctl reboot" "$1/calls"' sh "$R"
+for c in during after; do
+  timed "time-shutdown-$c"
+  [ "$c" = after ] && echo 1 > "$R/boot_completed"
+  echo 'at 12 && echo reboot > powerctl' > "$R/event"
+  timed_run
+  check "shutdown $c the boot: ends at once, not a good boot, attempts kept, no reboot" sh -c '[ "$(cat "$1/el")" -le 14 ] && ! grep -qs "Good boot\|did not complete" "$1/data/adb/bootloop-protector/bp.log" && [ "$(cat "$1/data/adb/bootloop-protector/state/attempts")" = 1 ] && ! grep -q "setprop sys.powerctl reboot" "$1/calls"' sh "$R"
+done
+
+# the trust time stays on the clock: set forward by 10 min after the good boot, the setup is trusted
+timed time-trust-clock
+conf TRUST_MINUTES 10
+echo 1 > "$R/boot_completed"
+touch "$R/stay"
+cat > "$R/event" <<'EOF'
+at 80 && set_clock $((t + 600))
+at 100 && echo reboot > powerctl
+EOF
+timed_run
+check "after the good boot: the trust time is measured with the clock" has "$DATA/bp.log" "Setup trusted after 10 min without problems"
+
 # ---------- customize.sh (install and update) ----------
 
 # run_install - the real customize.sh as the root manager sources it, with its installer functions
@@ -2421,8 +2644,9 @@ check "service.sh start, record cannot be written: trust-now refuses" sh -c '[ "
 # zygote and SystemUI are real processes here (their pids in $R/zygote.pid and $R/sysui.pid), so
 # the loop can see by itself that they still run. SystemUI has its real files of /proc and its package
 # the uid of these tests; no process of a test is root with the parent 1, so the zygote has files that
-# say so, with its real start time, until it is stopped. $R/sleep runs at every sleep of service.sh and
-# calls $R/event with the number of sleeps since the good boot; pidof counts its calls.
+# say so, with its real start time, until it is stopped. The uptime in $R/proc goes on with the sleeps.
+# $R/sleep runs at every sleep of service.sh and calls $R/event with the number of sleeps since the
+# good boot; pidof counts its calls.
 real_procs() {
   setup "$1"
   add_mod example_mod
