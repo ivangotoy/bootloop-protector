@@ -389,7 +389,7 @@ check "dispatch of a commit not on main: says why" grep -q "not in main" "$S/out
 
 S="$W/stall" OUTLOG="$W/stall/out"
 mkdir -p "$S/src" "$S/home" "$S/bin"
-# build mode ends in `setpriv ... kill -9 -1` as the build user, which as the test user would end this
+# build mode ends in `setpriv ... kill -9 -- -1` as the build user, which as the test user would end this
 # session: like the build cases below, setpriv only records a kill, so nothing but the failing fetch
 # has to stop this run before it
 cat > "$S/bin/setpriv" <<EOF
@@ -427,7 +427,7 @@ check "stalled upstream fetch: git reports the low-speed abort" grep -q "Operati
 
 # ---------- build step: what the unprivileged build gets ----------
 # module-ci.sh build past the fetch (no upstream). setpriv is a stub that records the environment
-# and argv it starts with, and records a kill without running it (`kill -9 -1` as the test user
+# and argv it starts with, and records a kill without running it (`kill -9 -- -1` as the test user
 # would end this session); env logs its argv; chown does nothing (any test uid).
 # The caller exports names the script uses itself (WORK, OUT, BUILD_UID), a variable that must not
 # reach the build, a signing secret that must, and entries bash cannot un-export.
@@ -474,7 +474,7 @@ RC=$?
 want="ANDROID_HOME ANDROID_SDK_ROOT BASE_SHA GIT_HTTP_LOW_SPEED_LIMIT GIT_HTTP_LOW_SPEED_TIME GRADLE_USER_HOME HOME JAVA_HOME JAVA_HOME_21 JAVA_HOME_26 LANG OUT PATH REPOSITORY SERVER_URL SIGN_KEYSTORE_B64 SIGN_KEY_ALIAS SIGN_KEY_PASSWORD SIGN_STORE_PASSWORD "
 check "build step: exits 0 when the caller exports WORK, OUT and BUILD_UID" [ "$RC" = 0 ]
 check "build step: zip left in the work tree's .ci-out" [ -f "$S/src/.ci-out/module.zip" ]
-check "build step: the build user's processes are killed after the build" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "build step: the build user's processes are killed after the build" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 check "build step: build user gets exactly the listed variables" bash -c '[ "$(cut -d= -f1 "$1" 2>/dev/null | LC_ALL=C sort | tr "\n" " ")" = "$2" ]' _ "$S/build-env" "$want"
 check "build step: signing secret reaches the build user" grep -qxF "SIGN_KEY_PASSWORD=$SECRET" "$S/build-env"
 check "build step: signing secret in no env or setpriv argv" bash -c '[ -s "$1" ] && [ -s "$2" ] && ! grep -qF -e "$3" "$1" "$2"' _ "$S/env-argv" "$S/setpriv-argv" "$SECRET"
@@ -514,7 +514,7 @@ fc_mode() { stat -c %a "$1/fc/envs.txt" "$1/fc/pathcmd.txt" "$1/fc/outputcmd.txt
 # a failed build: whatever the build user started is killed before the script stops
 build_case failed 'echo "example build failure" >&2; return 1'
 check "build step, failed build: exits non-zero with the build's error" sh -c '[ "$1" != 0 ] && grep -q "example build failure" "$2" && ! grep -q "unbound variable" "$2"' sh "$RC" "$D/log"
-check "build step, failed build: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "build step, failed build: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 build_case plain 'printf x > "$OUT/module.zip"; echo "upstream 1.0" > "$OUT/upstream-desc"'
 check "build step: desc taken from upstream-desc" sh -c '[ "$1" = 0 ] && [ "$(cat "$2" 2>/dev/null)" = "upstream 1.0" ]' sh "$RC" "$D/work/.ci-out/desc"
 build_case desclink 'printf x > "$OUT/module.zip"; echo planted > "$OUT/upstream-desc"; ln -s "$V/file" "$OUT/desc"'
@@ -528,10 +528,10 @@ check "build step, upstream-desc planted as a hard link: refused" [ "$RC" != 0 ]
 check "build step, upstream-desc planted as a hard link: file behind it not copied" sh -c '! grep -qs "secret line" "$1"' sh "$D/work/.ci-out/desc"
 build_case outlink 'rm -rf "$OUT"; ln -s "$V" "$OUT"'
 check "build step, .ci-out replaced by a link: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: .*/.ci-out is not a directory" "$2"' sh "$RC" "$D/log"
-check "build step, .ci-out replaced by a link: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "build step, .ci-out replaced by a link: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 build_case nozip ':'
 check "build step, no zip: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: build left no .*/module.zip" "$2"' sh "$RC" "$D/log"
-check "build step, no zip: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "build step, no zip: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 # the runner's file-command files: the runner puts their lines into the environment and PATH of every
 # later step (the release step holds the token), so the build user must leave them as they were
 FC=1 build_case fc-clean 'printf x > "$OUT/module.zip"'
@@ -539,7 +539,7 @@ check "build step, runner file-command files: built, each left without group and
 check "build step, runner file-command files: the log names each one's mode before and after" sh -c 'grep -q "runner file GITHUB_ENV: mode 666 -> 644" "$1" && grep -q "runner file GITHUB_PATH: mode 666 -> 644" "$1" && grep -q "runner file GITHUB_OUTPUT: mode 666 -> 644" "$1" && ! grep -q "runner file FORGEJO_" "$1"' sh "$D/log"
 FC=1 build_case fc-append 'printf x > "$OUT/module.zip"; echo "BASH_ENV=$V/file" >> "$FC/envs.txt"'
 check "build step, the build adds a line to the runner's env file: refused, names the file" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/envs.txt was changed while the build user ran" "$2"' sh "$RC" "$D/log"
-check "build step, the build adds a line to the runner's env file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "build step, the build adds a line to the runner's env file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 FC=1 build_case fc-replace 'printf x > "$OUT/module.zip"; echo "$V" > "$FC/p.new"; mv "$FC/p.new" "$FC/pathcmd.txt"'
 check "build step, the build puts another file in place of the runner's path file: refused" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/pathcmd.txt was changed" "$2"' sh "$RC" "$D/log"
 FC=1 FC_PRE=EXAMPLE=1 build_case fc-same-size 'printf x > "$OUT/module.zip"; printf "BASH_ENV=\n" > "$FC/envs.txt"'
@@ -606,17 +606,17 @@ check "test step: the suite ran as the build user" bash -c '[ "$(head -n 2 "$1" 
 check "test step: the suite gets exactly HOME, TMPDIR, PATH, LANG and BP_TEST_SH" bash -c '[ "$(cut -d= -f1 "$1" 2>/dev/null | LC_ALL=C sort | tr "\n" " ")" = "BP_TEST_SH HOME LANG PATH TMPDIR " ]' _ "$S/build-env"
 check "test step: the token does not reach the suite" not grep -qF -e "$TOKEN" "$S/build-env"
 check "test step: TMPDIR outside the tree, existing during the run, removed after" bash -c 't=$(sed -n "s/^TMPDIR=//p" "$1"); [ -n "$t" ] && case "$t" in "$2"/*) false ;; esac && grep -qx tmp-exists "$1" && [ ! -e "$t" ]' _ "$D/work/ran.log" "$D/work"
-check "test step: the build user's processes are killed after the suite" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "test step: the build user's processes are killed after the suite" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 test_case fail 1
 check "test step, failing suite: exits non-zero and says so" sh -c '[ "$1" != 0 ] && grep -q "ERROR: tests failed" "$2"' sh "$RC" "$D/log"
-check "test step, failing suite: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "test step, failing suite: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 test_case none none
 check "test step, no tests/run.sh: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: no tests/run.sh" "$2"' sh "$RC" "$D/log"
 FC=1 test_case fc-pass 0
 check "test step, runner file-command files: passes, each left without group and other write" sh -c '[ "$1" = 0 ] && [ "$2" = "644 644 644 " ]' sh "$RC" "$(fc_mode "$D")"
 FC=1 FCW='echo PATH=/example >> @FC@/pathcmd.txt' test_case fc-write 0
 check "test step, the suite adds a line to the runner's path file: refused, names the file" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: runner file .*/fc/pathcmd.txt was changed while the build user ran" "$2"' sh "$RC" "$D/log"
-check "test step, the suite adds a line to the runner's path file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$S/setpriv-kills"
+check "test step, the suite adds a line to the runner's path file: the build user's processes are killed first" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
 
 # ---------- versionCode above the last published release ----------
 # update.json at the dispatched commit already holds what offset alone would give

@@ -155,9 +155,12 @@ if [ "$MODE" = build ]; then
             bash "$WORK/.forgejo/module-ci.sh" build-user "$WORK"
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
-    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    # With the "--": the kill of procps-ng 4.0.4 (Ubuntu) refuses "-9 -1". A failure stops the step below
+    kill_rc=0
+    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -- -1 || kill_rc=$?
     fc_check
     [ "${build_rc:-0}" = 0 ] || die "build failed"
+    [ "$kill_rc" = 0 ] || die "cannot end the processes of the build user (exit $kill_rc): the next step would run beside them"
     # $OUT belongs to the build user: root follows no link in it (a planted link would make
     # root read or overwrite any file) and reads only a file with a single name
     [ -d "$OUT" ] && [ ! -L "$OUT" ] || die "$OUT is not a directory"
@@ -185,10 +188,12 @@ if [ "$MODE" = test ]; then
     log "testing $WORK as uid $BUILD_UID"
     ( cd "$WORK" && exec env -i PATH="$PATH" HOME="$TEST_TMP" TMPDIR="$TEST_TMP" LANG=C.UTF-8 BP_TEST_SH=bash \
         setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups sh tests/run.sh ) || test_rc=$?
-    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    kill_rc=0
+    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -- -1 || kill_rc=$?
     rm -rf "$TEST_TMP"
     fc_check
     [ "${test_rc:-0}" = 0 ] || die "tests failed"
+    [ "$kill_rc" = 0 ] || die "cannot end the processes of the build user (exit $kill_rc): the next step would run beside them"
     log "tests passed"
     exit 0
 fi
