@@ -18,13 +18,42 @@ SYSTEMUI="com.android.systemui"
 umask 077
 mkdir -p "$BP_STATE" 2>/dev/null
 
-# The real zygote is the zygote64/zygote process started by init (parent 1).
-# Freshly forked children briefly carry the same name, so pidof alone is not enough.
+# proc_ids PID - PP = the parent of this process, PU = its real uid; fails when it is gone.
+# Read from the lines of status: the thread name, which any process picks itself, has one of its own
+proc_ids() {
+  _st=$(cat "${BP_ROOT:-}/proc/$1/status" 2>/dev/null) || return 1
+  # shellcheck disable=SC2086 # split into fields
+  set -- ${_st#*"${NL}PPid:"}
+  PP=$1
+  # shellcheck disable=SC2086
+  set -- ${_st#*"${NL}Uid:"}
+  PU=$1
+  [ -n "$PU" ]
+}
+
+# The real zygote is the zygote64/zygote process started by init (parent 1) that runs as root.
+# Freshly forked children briefly carry the same name, and any app can give it to a process of
+# its own (parent 1 once its parent ended), so pidof alone is not enough.
 zygote_pid() {
   for p in $(pidof zygote64 2>/dev/null) $(pidof zygote 2>/dev/null); do
-    pp=$(cut -d' ' -f4 "/proc/$p/stat" 2>/dev/null)
-    if [ "$pp" = 1 ]; then echo "$p"; return; fi
+    if proc_ids "$p" && [ "$PP" = 1 ] && [ "$PU" = 0 ]; then echo "$p"; return; fi
   done
+}
+
+# ui_pids - UI_PIDS = the SystemUI processes: those of its name that run under the uid of its package
+# (for another user of the phone: user * 100000 + that uid), as any app can give the name to a process
+# of its own. Where that uid is not known or none of them has it, the name alone counts, until one
+# with it was seen (UI_UID)
+UI_UID=""
+ui_pids() {
+  UI_PIDS=""
+  _named=$(pidof "$SYSTEMUI")
+  _uid=$UI_UID
+  [ -n "$_uid" ] || _uid=$(sed -n 's/^com\.android\.systemui \([0-9][0-9]*\) .*/\1/p' "${BP_ROOT:-}/data/system/packages.list" 2>/dev/null)
+  for _p in $_named; do
+    [ -n "$_uid" ] && proc_ids "$_p" && [ $((PU % 100000)) = "$_uid" ] && UI_PIDS="$UI_PIDS${UI_PIDS:+ }$_p"
+  done
+  if [ -n "$UI_PIDS" ]; then UI_UID=$_uid; elif [ -z "$UI_UID" ]; then UI_PIDS=$_named; fi
 }
 
 # ---------- logging ----------

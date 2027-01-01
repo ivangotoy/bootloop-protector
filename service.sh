@@ -239,7 +239,8 @@ good_at=$(now)
 trusted=0
 zstart=""
 ustart=""
-pid_last=$(pidof "$SYSTEMUI")
+pid_last=""
+[ "$monitor" != 1 ] || { ui_pids; pid_last=$UI_PIDS; }
 down_since=0
 down_logged=0
 restarts=""
@@ -292,7 +293,8 @@ while :; do
   [ -n "$z" ] && zlast=$z
 
   if [ "$monitor" = 1 ]; then
-    pid=$(pidof "$SYSTEMUI")
+    ui_pids
+    pid=$UI_PIDS
     if [ "$t" -lt "$(state_num sysui-ignore 0)" ]; then
       # Soft reboot or a restart asked from the WebUI
       pid_last=$pid

@@ -11,6 +11,9 @@
 - The lighter background watch of v1.8 also works when a full check finds more than one SystemUI process (a
   second user of the phone has one of its own); upstream then does the full check every time. In both, a
   SystemUI process that starts later is watched only from the next full check on
+- An app can give a process of its own the name of SystemUI or of the zygote: such a process that ended and came
+  again a few times led to a rescue, and it hid a SystemUI that was down; the watch, bp.sh status and
+  restart-systemui now take only processes that run under the uid of SystemUI or, for the zygote, as root
 - Releases (fork build): the command that ends what the build left running was refused by the kill of the
   build image and the error was hidden; it works now, and a kill that fails stops the release
 

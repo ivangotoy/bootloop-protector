@@ -135,7 +135,8 @@ case "$1" in
     echo "boot_completed=$(getprop sys.boot_completed)"
     echo "systemui_monitor=$(conf_num SYSTEMUI_MONITOR 1 0 1)"
     echo "volkey=$(conf_num VOLKEY_RESCUE 1 0 1)"
-    echo "systemui_pid=$(pidof "$SYSTEMUI")"
+    ui_pids
+    echo "systemui_pid=$UI_PIDS"
     echo "zygote_pid=$(zygote_pid)"
     if [ -f "$BP_STATE/last-rescue" ]; then
       sed 's/^/rescue_/' "$BP_STATE/last-rescue"
@@ -326,7 +327,8 @@ case "$1" in
 
   restart-systemui)
     # no SystemUI, or a kill refused: said so (exit 1), and the monitor keeps watching as before
-    pids=$(pidof "$SYSTEMUI")
+    ui_pids
+    pids=$UI_PIDS
     if [ -z "$pids" ]; then
       echo "Could not restart SystemUI (not running or kill refused)"
       exit 1
