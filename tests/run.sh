@@ -1040,6 +1040,12 @@ own_rows() {
   shift
   [ "$(grep -v '^bootloop-protector	' "$R/out" | sed "s/^$_p	\([a-z]*\)	0\$/\1/" | sort)" = "$(printf '%s\n' "$@" | sort)" ]
 }
+# own_rows_any FIRST3 END... - the same with the three columns as they stand, and END = state and switch
+own_rows_any() {
+  _p=$1
+  shift
+  [ "$(grep -v '^bootloop-protector	' "$R/out" | sort)" = "$(for _e; do printf '%s\t%s\n' "$_p" "$_e"; done | sort)" ]
+}
 MOD_COLS='[^	]*	[^	]*	v1'
 SCR_COLS='service\.d	[^	]*	[^	]*'
 
@@ -1114,6 +1120,22 @@ check "modules: a line feed in the folder name forges no line" own_rows "$MOD_CO
 run bp.sh scripts
 check "scripts: a line feed in the file name forges no line" own_rows "$SCR_COLS" new off
 
+# a tab is shown as a space, so these two look alike in the list: each has its own state and its own switch
+names_setup cli-names-tab-space
+for n in "a b" "a${TAB}b"; do
+  mod_named "$n" "Example"
+  touch "$ADB/modules/$n/disable"
+  add_script "$n"
+  chmod 644 "$ADB/service.d/$n"
+done
+printf 'module:a\tb\nscript:%s/service.d/a\tb\n' "$ADB" > "$DATA/state/rescue.list"
+echo "a b" >> "$DATA/allowed-modules.txt"
+echo "a b" >> "$DATA/allowed-scripts.txt"
+run bp.sh modules
+check "modules: a tab and a space in the folder name: each shows its own state and Never disable" own_rows_any 'a b	Example	v1' "disabled	1" "rescued	0"
+run bp.sh scripts
+check "scripts: a tab and a space in the file name: each shows its own state and Never disable" own_rows_any "service.d	a b	$ADB/service.d/a b" "off	1" "rescued	0"
+
 # the echo of mksh, the sh of Android, turns the two characters \t into a tab (\n, \c and others too):
 # these lists run in the shell under test when its echo does that, else in bash set to do it
 E_SH=""
@@ -1140,6 +1162,9 @@ EOF
   check "modules, echo as in mksh: backslash sequences stay as they stand, no column or line forged" listed "$R/want.modules"
   run bp.sh scripts
   check "scripts, echo as in mksh: backslash sequences stay as they stand, no column or line forged" listed "$R/want.scripts"
+  mkdir -p "$R/sdcard/Download"
+  run bp.sh save-log
+  check "save-log, echo as in mksh: backslash sequences stay as they stand in the report" sh -c 'grep -Fxq "$2" "$1"/*.log && grep -Fxq "$3" "$1"/*.log' sh "$R/sdcard/Download" '  example_1\tx  v1\ttrusted\t1  new' '  service.d/2 Example\nexample_fake\tExample\tv1\ttrusted\t0  new'
   RUN_SH=$_run_sh
 else
   skip "modules and scripts, echo as in mksh (needs mksh or bash)"
@@ -1440,7 +1465,7 @@ taken_kept() {
   [ -n "$n1" ] && [ "$n1" = "$n2" ] && [ "$(taken)" = "$before" ] || return 1
   if [ "$1" = 0 ]; then saved_report && [ "$_f" != "$n1" ]; else refused "$1" && [ "$(ls -A "$D")" = "$n1" ]; fi
 }
-for k in "an empty file" "a file with content" "a folder" "a link to a file"; do
+for k in "an empty file" "a file with content" "a folder" "a link to a file" "a link to nothing"; do
   rm -rf "$D"/*
   echo "example other" > "$R/other"
   case $k in
@@ -1448,6 +1473,7 @@ for k in "an empty file" "a file with content" "a folder" "a link to a file"; do
     "a file with content") echo "example content" > "$D/$n1" ;;
     "a folder") mkdir "$D/$n1"; : > "$D/$n1/x" ;;
     "a link to a file") ln -s "$R/other" "$D/$n1" ;;
+    "a link to nothing") rm "$R/other"; ln -s "$R/other" "$D/$n1" ;;
   esac
   before=$(taken)
   run bp.sh save-log
@@ -2254,6 +2280,37 @@ for c in no-list empty-list unreadable-list no-number no-uid only-alike other-ui
   done
 done
 
+# packages.list cannot be read any more once SystemUI was seen with the uid of its package: that uid still
+# tells it from the app's process, which ends 3 times and then stays when SystemUI is gone for good
+calm_phone fork-svc-ui-list-lost-app
+turns $UI 99999900 10200 3 "" 99999980
+cat >> "$R/at" <<'EOF'
+[ "$n" = 10 ] && rm "$STUB_R/data/system/packages.list"
+[ "$n" = 28 ] && { rm -r "$STUB_R/proc/99999980"; echo 99999903 > "$STUB_R/pid.com.android.systemui"; }
+EOF
+STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+list_lost_app() { rescued "SystemUI not running for 30s" && not has "$DATA/bp.log" "SystemUI restarted"; }
+check "packages.list lost later: an app's process named like SystemUI counts as no restart and does not hide that SystemUI is gone" list_lost_app
+# ... and a SystemUI that restarts is found by it
+calm_phone fork-svc-ui-list-lost-restart
+cat > "$R/at" <<'EOF'
+[ "$n" = 10 ] && rm "$STUB_R/data/system/packages.list"
+[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999980"; "$STUB_R/stat" 99999981 S 5 888 10123 99999990; echo 99999981 > "$STUB_R/pid.com.android.systemui"; }
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "packages.list lost later, SystemUI restarts once: counted once, not taken for gone" sh -c '[ "$(grep -c "SystemUI restarted" "$1")" = 1 ] && ! grep -q "FAILURE\|RESCUE\|not running" "$1" && [ "$(cat "$2")" = 40 ]' sh "$DATA/bp.log" "$R/sleep.n"
+
+# SystemUI is away when the watch begins and comes at the second poll: from then on its uid counts
+calm_phone fork-svc-ui-late
+count_from "Good boot"
+turns $UI 99999900 10200 3 "" 99999980
+rm -r "$R/proc/99999980" "$R/pid.$UI"
+cat >> "$R/at" <<'EOF'
+[ "$n" = 1 ] && { "$STUB_R/stat" 99999980 S 5 777 10123 99999990; echo "99999900 99999980" > "$STUB_R/pid.com.android.systemui"; }
+EOF
+STUB_TICK=5 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "SystemUI comes just after the watch began: an app's process with its name ends 3 times: no restart, no rescue" undisturbed
+
 # app_zygote NAME BITS FROM ORDER UID [PPID [COMM]] - calm_phone with a 32- or 64-bit zygote on which a process
 # named zygote64 ends at six polls, from the third on, and comes again
 app_zygote() {
@@ -2275,6 +2332,9 @@ for from in "Boot completed" "Good boot" "Setup trusted"; do
     check "an app's process named zygote64 with parent 1, $bits-bit phone, comes and goes after \"$from\": no restart, no rescue" undisturbed
   done
 done
+# not an app, but not root either: 1000 = the system, the lowest uid such a process has (adb shell: 2000)
+app_zygote fork-svc-system-zygote 64 "Boot completed" first 1000
+check "a process named zygote64 with parent 1 and uid 1000 comes and goes: no restart, no rescue" undisturbed
 # spaces in the thread name move the fields of stat, and the name stands in status before the real lines
 TAB=$(printf '\t')
 app_zygote fork-svc-app-zygote-spaces 64 "Boot completed" first 10200 500 "a S 1 b"
@@ -2366,6 +2426,18 @@ kill -9 "$app" 2>/dev/null
 wait "$app"; arc=$?
 check "restart-systemui, two users: says so, exits 0, both stopped" sh -c '[ "$(cat "$1")" = "SystemUI restarted." ] && [ "$2" = 0 ] && [ "$3" -gt 128 ] && [ "$4" -gt 128 ]' sh "$R/out" "$rc" "$urc" "$urc10"
 check "restart-systemui: an app's process with the name of SystemUI gets no signal" [ "$arc" = 137 ]
+
+# a phone whose SystemUI runs under another uid than packages.list says: named and restarted all the same
+calm_phone fork-cli-ui-other-uid
+"$REAL_SLEEP" 30 & ui=$!
+STUB_R=$R "$R/stat" $ui S 5 777 1000 99999990
+echo "$ui" > "$R/pid.$UI"
+run bp.sh status
+check "status, SystemUI under another uid than packages.list says: named" grep -qx "systemui_pid=$ui" "$R/out"
+run bp.sh restart-systemui
+kill -9 "$ui" 2>/dev/null
+wait "$ui"; urc=$?
+check "restart-systemui, SystemUI under another uid than packages.list says: restarted" sh -c '[ "$(cat "$1")" = "SystemUI restarted." ] && [ "$2" = 143 ]' sh "$R/out" "$urc"
 
 setup fork-svc-soft-reboot-once
 add_mod example_mod
@@ -2556,6 +2628,23 @@ for c in forward back; do
   timed_run
   check "clock set $c after the boot: good after 60 s, not before and not later" within good.el 60 63
 done
+# a clock set by less than a minute, and a phone that sleeps for more than one within a single poll: the
+# seconds since the start of the phone tell them apart, the size of the jump does not. Once in each wait
+timed time-clock-50s
+printf '%s\n' 'at 6 && set_clock $((t + el - last + 50))' 'at 30 && echo 1 > boot_completed' 'at 42 && set_clock $((t + el - last + 50))' > "$R/event"
+timed_run
+waits() { has "$DATA/bp.log" "Boot completed in $1s" && within good.el "$2" "$3" && not rebooted; }
+check "clock set forward by 50 s during the boot and after it: neither wait is shorter" waits 30 90 93
+timed time-nap-100s
+conf BOOT_TIMEOUT 180
+cat > "$R/event" <<'EOF'
+nap() { el=$((el + $1)); echo "$el" > el; set_clock $((t + el - last)); set_uptime; }
+at 6 && nap 100
+at 130 && echo 1 > boot_completed
+at 142 && nap 100
+EOF
+timed_run
+check "the phone sleeps 100 s in one poll during the boot and after it: both waits count them" waits 130 242 245
 timed time-clock-forward-update
 echo 20 > "$R/clock"
 echo example/build/b > "$R/fingerprint"
@@ -2823,6 +2912,32 @@ run_ub
 check "recovery rescue, modules image mounts: found, its module disabled, allowed one kept" sh -c 'grep -qx "ui_print - Found $2/ap/modules.img" "$1" && grep -qx "ui_print - Disabled example_img" "$1" && grep -qx "ui_print - Keeping example_img_keep (allowed)" "$1" && [ -e "$3/example_img/disable" ] && [ ! -e "$3/example_img_keep/disable" ]' sh "$R/out" "$ADB" "$R/mount.src"
 check "recovery rescue, modules image mounts: listed and counted" sh -c '[ "$(cat "$1")" = module:example_img ] && grep -qx count=1 "$2"' sh "$DATA/state/rescue.list" "$DATA/state/last-rescue"
 check "recovery rescue, modules image mounts: unmounted, mount point removed" sh -c 'grep -qx "umount $2/data/local/tmp/bp-modules" "$1" && [ ! -e "$2/data/local/tmp/bp-modules" ]' sh "$R/calls" "$R"
+
+# the echo of mksh once more (E_SH, above): a name with \t or \n is listed, logged and shown as it stands (a line
+# feed in it would begin a line of its own in what recovery reads), so that Restore finds the item
+if [ -n "$E_SH" ]; then
+  setup fork-ub-recovery-backslash
+  add_mod 'example_a\tx'
+  add_script 'a\nb.sh'
+  _sh=$SH _run_sh=$RUN_SH
+  SH=$E_SH RUN_SH=$E_SH
+  run_ub
+  ub_as_it_stands() {
+    [ "$(cat "$DATA/state/rescue.list")" = "$(printf '%s\n' "script:$ADB/service.d/a\\nb.sh" 'module:example_a\tx')" ] &&
+      has "$DATA/bp.log" "  disabled script $ADB/service.d/a\\nb.sh" && has "$DATA/bp.log" '  disabled module example_a\tx' &&
+      hasx "$R/out" 'ui_print - Disabled script a\nb.sh' && hasx "$R/out" 'ui_print - Disabled example_a\tx'
+  }
+  check "recovery rescue, echo as in mksh: names with a backslash sequence listed, logged and shown as they stand" ub_as_it_stands
+  run action.sh
+  SH=$_sh RUN_SH=$_run_sh
+  action_as_it_stands() {
+    hasx "$R/out" "  - $ADB/service.d/a\\nb.sh" && hasx "$R/out" '  - example_a\tx' &&
+      executable 'a\nb.sh' && not disabled 'example_a\tx'
+  }
+  check "action after it, echo as in mksh: these names shown as they stand, both items back" action_as_it_stands
+else
+  skip "recovery rescue and action, names with a backslash, echo as in mksh (needs mksh or bash)"
+fi
 
 setup fork-ub-recovery-no-data
 rm -rf "$R/data"

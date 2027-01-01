@@ -130,7 +130,8 @@ for d, ds, fs in os.walk(src):
             if a in t: open(f, "wb").write(t.replace(a, b))
 EOF
 # a process of the build user that waits for the release step to read a build result (RUN_PATH): after
-# the first read of .ci-out/module.zip or .ci-out/desc, by name or as stdin, that file is exchanged
+# the first read of .ci-out/module.zip or .ci-out/desc, by name (also from inside .ci-out) or as stdin, that
+# file is exchanged; after a sha256sum -c inside .ci-out both are
 mkdir -p "$W/race-read"
 for t in cp sha256sum head cat; do
   cat > "$W/race-read/$t" <<EOF
@@ -139,13 +140,17 @@ in=\$(readlink "/proc/\$\$/fd/0")
 "$(command -v "$t")" "\$@"
 rc=\$?
 for a in "\$@" "\$in"; do
+  case "\$a" in /*) ;; *) a=\$PWD/\$a ;; esac
   case "\$a" in
+    */src/.ci-out/-c|*/src/.ci-out/--check) k="zip desc" ;;
     */src/.ci-out/module.zip) k=zip ;;
     */src/.ci-out/desc) k=desc ;;
     *) continue ;;
   esac
   src=\${a%/.ci-out/*}
-  mkdir "\$src/../exchanged-\$k" 2>/dev/null && "$W/py/python3" -I "$W/exchange.py" "\$src" "\$k"
+  for k in \$k; do
+    mkdir "\$src/../exchanged-\$k" 2>/dev/null && "$W/py/python3" -I "$W/exchange.py" "\$src" "\$k"
+  done
 done
 exit \$rc
 EOF
@@ -153,13 +158,15 @@ EOF
 done
 
 # released JSON (in the seed): the forge's tag of the version JSON names, at HEAD, as the publish makes it.
-# LAST_TAG=none: no such tag; =side: at a commit that is not in main. No tag without a usable name
+# LAST_TAG=none: no such tag; =side: at a commit that is not in main; =annotated: with a tag object of its
+# own. No tag without a usable name
 released() {
   local v c=HEAD
   v=$(printf '%s' "$1" | json_get version) && "$REAL_GIT" check-ref-format "refs/tags/$v" || return 0
   case "${LAST_TAG:-}" in
     none) return 0 ;;
     side) c=$("$REAL_GIT" commit-tree -p HEAD -m "example side release" "HEAD^{tree}") || return 1 ;;
+    annotated) "$REAL_GIT" tag -a -m "example release" "$v" && c=refs/tags/$v || return 1 ;;
   esac
   "$REAL_GIT" push -q "$S/origin.git" "$c:refs/tags/$v"
 }
@@ -230,6 +237,16 @@ scenario() {
       "$REAL_GIT" push -q "$S/origin.git" main:refs/heads/main
     ) || { bad "$1: moved main"; return 1; }
     MOVED=$("$REAL_GIT" -C "$S/seed" rev-parse main)
+  fi
+  # MAIN_WENT_ON=1: main goes on after the dispatch by a commit no release holds, with a tag that is no release
+  if [ -n "${MAIN_WENT_ON:-}" ]; then
+    (
+      set -e
+      cd "$S/seed"
+      echo "# example later" >> service.sh
+      "$REAL_GIT" commit -q -am "example later change"
+      "$REAL_GIT" push -q "$S/origin.git" main:refs/heads/main main:refs/tags/example-note
+    ) || { bad "$1: main went on"; return 1; }
   fi
   # OFF_MAIN=1: dispatch a commit that is in the clone (branch side) but not on main
   RUN_BASE=$BASE
@@ -794,6 +811,13 @@ LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' MAIN_FIX=1 MAIN_MOVED_JSON="
 refused_early "older commit after a newer release" "v0-ci6"
 check "older commit after a newer release: update.json on main still names the newer release" [ "$(origin_show .forgejo/update.json | json_get version)" = v0-ci6 ]
 check "older commit after a newer release: token in no argv, output or file left behind" token_private
+# the same with an annotated tag: the sha of its tag object is no commit of main
+LAST_TAG=annotated MAIN_FIX=1 MAIN_MOVED_JSON="{\"version\": \"v0-ci6\", \"versionCode\": $MOVED_VC}" scenario older-annotated "" "" ""
+older_refused() { [ "$RC" != 0 ] && died v0-ci6 && nothing_started; }
+check "older commit after a newer release with an annotated tag: refused, nothing published" older_refused
+# the dispatched commit holds the last release: what main got since, released by nobody, stops nothing
+LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' MAIN_WENT_ON=1 scenario main-went-on "" "" ""
+check "main went on by an unreleased commit after the dispatch: released" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$RC" "$(origin_show .forgejo/update.json | json_get version)" "$TAG"
 # a last release no commit of main can contain stops nothing: its tag is unknown, or not in main; nor
 # does an update.json without a version, or with one that is no tag name
 LAST_TAG=none LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' scenario last-notag "" "" ""

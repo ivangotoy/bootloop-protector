@@ -12,7 +12,9 @@ ui_print() {
   if [ "$BOOTMODE" = true ]; then
     echo "$1"
   else
-    echo "ui_print $1" >> "/proc/self/fd/$OUTFD"
+    # printf where a name from outside is printed: the echo of mksh turns \t and \n in it into a tab and a line
+    # feed, and what follows a line feed would reach recovery as a line of its own, not as text to show
+    printf '%s\n' "ui_print $1" >> "/proc/self/fd/$OUTFD"
     echo "ui_print" >> "/proc/self/fd/$OUTFD"
   fi
 }
@@ -33,7 +35,7 @@ LIST=$DATA/state/rescue.list
 
 # rescue_log TEXT - a line in the module log, worded like a rescue at boot
 rescue_log() {
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [recovery] $*" >> "$DATA/bp.log"
+  printf '%s\n' "$(date '+%Y-%m-%d %H:%M:%S') [recovery] $*" >> "$DATA/bp.log"
 }
 
 clean_list() {
@@ -59,7 +61,7 @@ disable_in() {
     fi
     [ -f "$m/disable" ] && continue
     # listed first, like a rescue at boot; counted only when it was switched off
-    echo "module:$id" >> "$LIST"
+    printf '%s\n' "module:$id" >> "$LIST"
     if touch "$m/disable"; then
       chmod 644 "$m/disable"
       rescue_log "  disabled module $id"
@@ -95,7 +97,7 @@ recovery_rescue() {
         ui_print "- Keeping ${s##*/} (allowed)"
         continue
       fi
-      echo "script:$s" >> "$LIST"
+      printf '%s\n' "script:$s" >> "$LIST"
       if chmod 644 "$s"; then
         rescue_log "  disabled script $s"
         ui_print "- Disabled script ${s##*/}"

@@ -14,7 +14,7 @@ if [ -s "$BP_STATE/rescue.list" ]; then
   echo "Restoring what the rescue disabled:"
   echo ""
   while IFS= read -r line; do
-    echo "  - ${line#*:}"
+    printf '%s\n' "  - ${line#*:}"
   done < "$BP_STATE/rescue.list"
   restore
   rm -f "$BP_STATE/gaveup"
