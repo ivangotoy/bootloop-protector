@@ -1700,17 +1700,25 @@ for how in "S 30 888" "Z 30 777"; do
 done
 
 # a second user of the phone has a SystemUI process of its own
+# (the clock stub only moves when a poll asks it, so both restarts fall into the same 60 s)
 calm_phone fork-svc-calm-two-users
 mkdir "$R/proc/99999970"
 STUB_R=$R "$R/stat" 99999970 S 5 666
-echo "99999970 99999980" > "$R/pid.com.android.systemui"
+echo "99999980 99999970" > "$R/pid.com.android.systemui"
 cat > "$R/at" <<'EOF'
-[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999970"; echo "99999980 99999971" > "$STUB_R/pid.com.android.systemui"; }
+[ "$n" = 20 ] && {
+  rm -r "$STUB_R/proc/99999970"; mkdir "$STUB_R/proc/99999971"; "$STUB_R/stat" 99999971 S 5 888
+  echo "99999980 99999971" > "$STUB_R/pid.com.android.systemui"
+}
 [ "$n" = 21 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.21"
+[ "$n" = 30 ] && { rm -r "$STUB_R/proc/99999980"; echo "99999981 99999971" > "$STUB_R/pid.com.android.systemui"; }
+[ "$n" = 31 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.31"
 EOF
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
 check "calm phone, two SystemUI processes: the polls start no process" nothing_started 3 20
-check "calm phone, two SystemUI processes: a restart of one is seen at the next poll" has "$R/log.21" "SystemUI restarted (1 in the last 60s): 99999970 99999980 -> 99999980 99999971"
+check "calm phone, two SystemUI processes: a restart of the second is seen at the next poll" has "$R/log.21" "SystemUI restarted (1 in the last 60s): 99999980 99999970 -> 99999980 99999971"
+check "calm phone, two SystemUI processes: no process between the restarts" nothing_started 22 30
+check "calm phone, two SystemUI processes: a restart of the first is seen at the next poll" has "$R/log.31" "SystemUI restarted (2 in the last 60s): 99999980 99999971 -> 99999981 99999971"
 
 calm_phone fork-svc-calm-no-monitor
 conf SYSTEMUI_MONITOR 0
