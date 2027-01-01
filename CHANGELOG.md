@@ -28,6 +28,8 @@
 - save-log: the file name ends in 8 random hex digits (bootloop-protector-DATE-TIME-RANDOM.log) and only a new
   file is written; before, an app could make the file first and read the report, or a folder of that name
   got the answer "Saved" with nothing saved
+- Releases (fork build): a zip that was changed after the build step, and a commit older than the last
+  release (a failed run started again), stop the release; before, both were published
 
 ## v1.7
 

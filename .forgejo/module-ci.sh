@@ -51,6 +51,9 @@ MODE="${1:?mode}"; WORK="$(cd "${2:?workdir}" && pwd)"
 : "${SERVER_URL:?}" "${REPOSITORY:?}" "${BASE_SHA:?}"
 BUILD_UID=1000
 OUT="$WORK/.ci-out"
+# sha256 of the build results, from the build step for the release step: next to the work tree, where
+# the build user cannot write
+SUMS="$WORK.ci-sums"
 export GIT_AUTHOR_NAME="Ivan Angelov" GIT_AUTHOR_EMAIL="ivangotoy@gmail.com"
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 
@@ -164,7 +167,7 @@ if [ "$MODE" = build ]; then
     # $OUT belongs to the build user: root follows no link in it (a planted link would make
     # root read or overwrite any file) and reads only a file with a single name
     [ -d "$OUT" ] && [ ! -L "$OUT" ] || die "$OUT is not a directory"
-    [ -f "$OUT/module.zip" ] || die "build left no $OUT/module.zip"
+    [ -f "$OUT/module.zip" ] && [ ! -L "$OUT/module.zip" ] || die "build left no regular file $OUT/module.zip"
     if [ -e "$OUT/upstream-desc" ] || [ -L "$OUT/upstream-desc" ]; then
         [ -f "$OUT/upstream-desc" ] && [ ! -L "$OUT/upstream-desc" ] && [ "$(stat -c %h "$OUT/upstream-desc")" = 1 ] \
             || die "$OUT/upstream-desc is not a regular file"
@@ -172,6 +175,8 @@ if [ "$MODE" = build ]; then
     fi
     rm -f "$OUT/desc"
     printf '%s\n' "$DESC" > "$OUT/desc"
+    # by hand the folder may not be writable: the build is good all the same, a release then stops
+    (umask 077; cd "$OUT" && sha256sum module.zip desc > "$SUMS") || log "cannot write $SUMS: no release from this build"
     log "build done"
     exit 0
 fi
@@ -239,11 +244,15 @@ load_conf "$REL/module-ci.conf"
 # from the build
 regular() { [ -f "$1" ] && [ ! -L "$1" ] || die "$1 is not a regular file"; }
 regular "$OUT/desc"; regular "$OUT/module.zip"
+# the test step ran as their owner since: go on with copies, and only as the build step left them
+for f in module.zip desc; do
+    cp "$OUT/$f" "$REL/$f"
+    grep -qxF "$(sha "$REL/$f")  $f" "$SUMS" || die "$OUT/$f does not have the sha256 the build step wrote to $SUMS"
+done
 SRC_SHA="$BASE_SHA"
 # sed reads to the end: a reader that exits after the first line (head -n1) can kill the writer with
 # SIGPIPE, and pipefail would stop the release on it
-DESC="$(head -c 200 "$OUT/desc" | sed -n 1p | tr -cd '[:print:]')"
-cp "$OUT/module.zip" "$REL/module.zip"
+DESC="$(head -c 200 "$REL/desc" | sed -n 1p | tr -cd '[:print:]')"
 
 # version and updateJson inside the zip
 unzip -p "$REL/module.zip" module.prop > "$REL/built.prop" || die "zip has no module.prop at its root"
@@ -261,6 +270,15 @@ if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
 v = json.load(sys.stdin).get("versionCode")
 print(v if type(v) is int and v >= 0 else "")')" || die "$UPDATE_JSON_PATH on main is not valid JSON"
     case "$LAST_VC" in ''|*[!0-9]*) die "versionCode in $UPDATE_JSON_PATH on main is not a number" ;; esac
+    # an older run started again must not go out as an update to a newer release: the dispatched commit
+    # holds the last release's. A tag that is unknown or not in main (first merge-base fails) stops nothing
+    LAST_VERSION="$(git show "HEAD:$UPDATE_JSON_PATH" | python3 -I -c 'import json, sys
+v = json.load(sys.stdin).get("version")
+print(v if isinstance(v, str) else "")')"
+    if git merge-base --is-ancestor "refs/tags/$LAST_VERSION" HEAD 2>/dev/null; then
+        git merge-base --is-ancestor "refs/tags/$LAST_VERSION" "$SRC_SHA" \
+            || die "$SRC_SHA does not contain the last release $LAST_VERSION: it would go out as an update to it"
+    fi
 fi
 [ "$VC" -gt "$LAST_VC" ] || VC=$((LAST_VC + 1))
 [ "$VC" -ge "$VERSION_CODE_FLOOR" ] || die "versionCode $VC is below the floor $VERSION_CODE_FLOOR"
