@@ -211,10 +211,10 @@ ran_record() {
     echo "boot:$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
     for _m in "$ADB"/modules/*/; do
       _m=${_m%/}
-      [ -f "$_m/disable" ] || [ -f "$_m/remove" ] || echo "module:${_m##*/}"
+      [ -f "$_m/disable" ] || [ -f "$_m/remove" ] || printf '%s\n' "module:${_m##*/}"
     done
     for _s in "$ADB"/service.d/* "$ADB"/service.d/.[!.]* "$ADB"/service.d/..?*; do
-      [ -f "$_s" ] && [ -x "$_s" ] && echo "script:$_s $(cksum < "$_s" | cut -d' ' -f1)"
+      [ -f "$_s" ] && [ -x "$_s" ] && printf '%s\n' "script:$_s $(cksum < "$_s" | cut -d' ' -f1)"
     done
   } > "$DATA/state/ran"
 }

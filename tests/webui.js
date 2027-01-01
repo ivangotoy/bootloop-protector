@@ -299,6 +299,8 @@ async function run(name, answers, body) {
   // the failure line as an error
   const path = require('path'), os = require('os'), { spawn } = require('child_process');
   const repo = path.resolve(path.dirname(process.argv[2]), '..');
+  // the shell of the module scripts as in tests/run.sh; BP_TEST_SH can be two words ("/path/busybox ash")
+  const [shell, ...shellArgs] = (process.env.BP_TEST_SH || 'sh').split(' ').filter(Boolean);
   function realBp(args, pid, prep) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-webui-'));
     try {
@@ -306,7 +308,7 @@ async function run(name, answers, body) {
       fs.mkdirSync(path.join(root, 'bin'));
       fs.writeFileSync(path.join(root, 'bin', 'pidof'), '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\n' + (pid ? 'echo ' + pid + '\n' : 'exit 1\n'), { mode: 0o755 });
       const env = Object.assign({}, process.env, { BP_ROOT: root, PATH: path.join(root, 'bin') + ':' + process.env.PATH });
-      try { return execFileSync('sh', [path.join(repo, 'bp.sh')].concat(args), { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+      try { return execFileSync(shell, shellArgs.concat(path.join(repo, 'bp.sh'), args), { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (e) { return String(e.stdout || '') + String(e.stderr || ''); }
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }
