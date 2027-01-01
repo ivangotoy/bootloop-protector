@@ -5,8 +5,9 @@
 
 ### Fork changes after v1.7-ci26
 
-- The lighter background watch of v1.8 also works while a second user of the phone is active: each user has
-  a SystemUI process of its own, and upstream then does the full check every time
+- The lighter background watch of v1.8 also works when a full check finds more than one SystemUI process (a
+  second user of the phone has one of its own); upstream then does the full check every time. In both, a
+  SystemUI process that starts later is watched only from the next full check on
 - Releases (fork build): the command that ends what the build left running was refused by the kill of the
   build image and the error was hidden; it works now, and a kill that fails stops the release
 
