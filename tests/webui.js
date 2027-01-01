@@ -54,6 +54,20 @@ function page(answers) {
   const onRej = (e) => unhandled.push(String((e && e.message) || e));
   return { ctx, els, toasts, intervals, unhandled, onRej };
 }
+// what a browser makes of the HTML: each tag with its attributes, and the text without the tags, entities decoded
+function parseHtml(h) {
+  const dec = (s) => s.replace(/&(?:(lt|gt|quot|amp|apos)|#(\d+)|#x([0-9a-f]+));/gi, (m, n, d, x) =>
+    n ? { lt: '<', gt: '>', quot: '"', amp: '&', apos: "'" }[n.toLowerCase()] : String.fromCodePoint(d ? +d : parseInt(x, 16)));
+  const tags = [];
+  const text = dec(h.replace(/<(\/?[a-z][^\s\/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi, (m, name, rest) => {
+    const attrs = {};
+    for (const a of rest.matchAll(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) attrs[a[1].toLowerCase()] = dec(a[2] || a[3] || a[4] || '');
+    tags.push({ name: name.toLowerCase(), attrs });
+    return '\n';
+  }));
+  // shape: the tags and the names of their attributes, which no text of a module may change
+  return { tags, text, shape: tags.map((t) => [t.name].concat(Object.keys(t.attrs)).join(' ')).join('\n') };
+}
 const settle = () => new Promise((r) => setTimeout(r, 50));
 const lost = () => new Error('exec timeout');
 let failed = 0;
@@ -285,9 +299,10 @@ async function run(name, answers, body) {
   // the failure line as an error
   const path = require('path'), os = require('os'), { spawn } = require('child_process');
   const repo = path.resolve(path.dirname(process.argv[2]), '..');
-  function realBp(args, pid) {
+  function realBp(args, pid, prep) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-webui-'));
     try {
+      if (prep) prep(root);
       fs.mkdirSync(path.join(root, 'bin'));
       fs.writeFileSync(path.join(root, 'bin', 'pidof'), '#!/bin/sh\n[ "$1" = com.android.systemui ] || exit 1\n' + (pid ? 'echo ' + pid + '\n' : 'exit 1\n'), { mode: 0o755 });
       const env = Object.assign({}, process.env, { BP_ROOT: root, PATH: path.join(root, 'bin') + ':' + process.env.PATH });
@@ -372,6 +387,81 @@ async function run(name, answers, body) {
   }
   check('webui module list: rescued first, then new and updated', cards.length === 9 && /Example rescued/.test(cards[0]) && /Example new/.test(cards[1]) && /Example changed/.test(cards[2]));
 
+  // the card of each state: its class (with st-keep for Never disable, not on what needs a look) and the icon colour
+  const COLOUR = { self: 'teal', trusted: 'teal', new: 'amber', changed: 'amber', pending: 'purple', rescued: 'red' };
+  const KEEPS = ['trusted', 'learning', 'pending', 'disabled', 'removing', 'self', 'off'];
+  for (const st of BADGE.map((x) => x[0]).concat('off')) {
+    const seen = [];
+    for (const allow of ['0', '1']) {
+      const kind = st === 'off' ? 'scripts' : 'modules';
+      const row = (st === 'off' ? 'service.d\texample.sh\t/data/adb/service.d/example.sh\t' : 'example_mod\tExample\tv1\t') + st + '\t' + allow + '\n';
+      p = await run('card-' + st, { modules: '', scripts: '', [kind]: row }, async (p) => { await p.ctx.loadModules(); });
+      const t = parseHtml(String(p.els[kind].innerHTML)).tags;
+      seen.push(t[0].attrs.class.trim() + ' / ' + t.find((x) => x.name === 'svg').attrs.stroke);
+    }
+    const colour = 'var(--' + (COLOUR[st] || 'text-dim') + ')';
+    check('webui card ' + st + ': class and icon colour, with and without Never disable',
+      seen[0] === 'card st-' + st + ' / ' + colour && seen[1] === 'card st-' + st + (KEEPS.includes(st) ? ' st-keep' : '') + ' / ' + colour);
+  }
+
+  // a state the page does not know shows as its own text in a dim badge
+  p = await run('state-unknown', { modules: 'example_mod\tExample\tv1\texample state\t0\n', scripts: '' }, async (p) => { await p.ctx.loadModules(); });
+  check('webui module with an unknown state: dim badge with its text', String(p.els.modules.innerHTML).includes('<span class="badge dim">EXAMPLE STATE</span>'));
+
+  // markup in any column is text: the card has the same tags and attributes as with plain text there,
+  // and shows the column as it stands (an unknown state in capitals)
+  const MARKUP = ['"><img src=x onerror=\'ksu.exec("example")\'>', 'x" onclick="ksu.exec(1)" y=\'', '<b>example</b> &lt;i&gt; &amp;'];
+  const COLUMNS = [
+    ['modules', 'module', ['example_mod', 'Example', 'v1', 'example', '0'], ['id', 'name', 'version', 'state', 'never disable'], [0, 1, 2, 3]],
+    ['scripts', 'script', ['service.d', 'example.sh', '/data/adb/service.d/example.sh', 'example', '0'], ['folder', 'name', 'path', 'state', 'never disable'], [0, 1, 3]],
+  ];
+  for (const [list, kind, plain, names, shown] of COLUMNS) {
+    const draw = async (row) => {
+      const p = await run('markup', { modules: '', scripts: '', [list]: row.join('\t') + '\n' }, async (p) => { await p.ctx.loadModules(); });
+      return parseHtml(String(p.els[list].innerHTML));
+    };
+    const want = (await draw(plain)).shape;
+    for (let i = 0; i < plain.length; i++) {
+      let good = want !== '';
+      for (const m of MARKUP) {
+        const h = await draw(plain.map((v, n) => (n === i ? m : v)));
+        good = good && h.shape === want && (!shown.includes(i) || h.text.includes(i === 3 ? m.toUpperCase() : m));
+      }
+      check('webui ' + kind + ', markup in the ' + names[i] + ' column: shown as text only', good);
+    }
+  }
+
+  // the lists of the real bp.sh with a script whose file name holds tabs, a state and markup: one card,
+  // with the state the script has
+  const evil = 'example\tp\ttrusted\t1\t"><img src=x onerror=\'ksu.exec("example")\'>';
+  const evilList = realBp(['scripts'], 0, (root) => {
+    const adb = path.join(root, 'data/adb');
+    fs.mkdirSync(path.join(adb, 'service.d'), { recursive: true });
+    fs.mkdirSync(path.join(adb, 'bootloop-protector/state'), { recursive: true });
+    fs.writeFileSync(path.join(adb, 'bootloop-protector/state/baseline'), 'module:example_old 1\n');
+    fs.writeFileSync(path.join(adb, 'service.d', evil), '#!/system/bin/sh\n', { mode: 0o755 });
+  });
+  p = await run('script-real-tab', { modules: '', scripts: evilList }, async (p) => { await p.ctx.loadModules(); });
+  const evilCard = parseHtml(String(p.els.scripts.innerHTML));
+  const badges = String(p.els.scripts.innerHTML).match(/<span class="badge [^<]*<\/span>/g) || [];
+  check('webui script, real bp.sh, tabs and markup in the file name: one card with the badge NEW, no tag from the name',
+    badges.join() === '<span class="badge warn">NEW</span>' && !evilCard.tags.some((t) => t.name === 'img') && evilCard.text.includes('<img src=x'));
+
+  // the switch of a script sends the name that is on its card, whatever characters it has
+  const NAME = 'it\'s "example" & <b> 100% \\ ü.sh';
+  p = await run('toggle-script', { 'allow-script': 'ok\n', modules: '', scripts: 'service.d\t' + NAME + '\t/data/adb/service.d/' + NAME + '\tnew\t0\n' }, async (p) => {
+    await p.ctx.loadModules();
+    const sent = [], orig = p.ctx.bp;
+    p.ctx.bp = (a, ms) => { sent.push(String(a)); return orig(a, ms); };
+    const input = parseHtml(String(p.els.scripts.innerHTML)).tags.find((t) => t.name === 'input');
+    const c = el('card'), box = el('box');
+    box.checked = true; box.dataset = { kind: input.attrs['data-kind'], key: input.attrs['data-key'] }; box.closest = () => c;
+    p.sent = sent;
+    await p.ctx.toggleAllow(box);
+  });
+  check('webui Never disable of a script: sends allow-script with the name of its card', (p.sent || [])[0] === "allow-script '" + NAME.replace(/'/g, "'\\''") + "' 1" &&
+    p.toasts.length === 1 && p.toasts[0][1] === NAME + ' will never be disabled');
+
   // the success answers of the Never disable switch, save log and copy log
   for (const [on, shown] of [[true, 'example_mod will never be disabled'], [false, 'example_mod can be disabled by a rescue']]) {
     p = await run('toggle-ok', { 'allow-module': 'ok\n', modules: 'example_mod\tExample\tv1\tnew\t0\n', scripts: '' }, async (p) => {
@@ -386,7 +476,7 @@ async function run(name, answers, body) {
       p.box.checked === on && p.toasts.length === 1 && p.toasts[0][0] === 'ok' && p.toasts[0][1] === shown &&
       p.sent[0] === "allow-module 'example_mod' " + (on ? 1 : 0) && p.sent.includes('modules'));
   }
-  for (const [what, ans, type] of [['saved', 'Saved to Download/bootloop-protector-20260101-100000.log', 'ok'], ['refused', 'Download folder not found', 'err']]) {
+  for (const [what, ans, type] of [['saved', 'Saved to Download/bootloop-protector-20260101-100000-0a1b2c3d.log', 'ok'], ['refused', 'Download folder not found', 'err']]) {
     p = await run('save-log-' + what, { 'save-log': ans + '\n' }, async (p) => { await p.ctx.saveLog(el('btn')); });
     check('webui save log, ' + what + ': ' + type + ' toast with the answer', p.toasts.length === 1 && p.toasts[0][0] === type && p.toasts[0][1] === ans);
   }

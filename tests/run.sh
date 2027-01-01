@@ -65,6 +65,11 @@ if [ -f "\$STUB_R/clock.unset" ] && [ "\$1" = '+%Y-%m-%d %H:%M:%S' ]; then
   echo "1970-01-01 00:00:07"
   exit 0
 fi
+# while a test keeps \$STUB_R/save.stamp, every save-log runs in that second (the time in the file name)
+if [ -f "\$STUB_R/save.stamp" ] && [ "\$1" = '+%Y%m%d-%H%M%S' ]; then
+  cat "\$STUB_R/save.stamp"
+  exit 0
+fi
 # date +%s is a clock that moves STUB_TICK seconds per call
 if [ "\$1" = +%s ]; then
   t=\$(( \$(cat "\$STUB_R/clock") + \${STUB_TICK:-1} ))
@@ -215,11 +220,12 @@ ran_record() {
 }
 trust() { ran_record; run bp.sh trust-now; }
 
-# run SCRIPT [ARGS] - the real script from the repo, output in $R/out
+# run SCRIPT [ARGS] - the real script from the repo (from the copy in $FROM when a test sets it), output in $R/out
+FROM=""
 run() {
   _s=$1
   shift
-  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 120 $RUN_SH "$REPO/$_s" "$@") > "$R/out" 2>&1
+  (cd "$R" && PATH="$W/bin:$PATH" BP_ROOT="$R" STUB_R="$R" timeout 120 $RUN_SH "${FROM:-$REPO}/$_s" "$@") > "$R/out" 2>&1
   _rc=$?
   # a script stopped by the timeout (124 GNU, 143 busybox) did not reach its own end
   case $_rc in 124|143) bad "$_s in ${R##*/} stopped by the 120 s timeout" ;; esac
@@ -1010,6 +1016,135 @@ check "scripts: added is new" hasx "$R/out" "service.d	example_new.sh	$ADB/servi
 check "scripts: not executable is off" hasx "$R/out" "service.d	example_off.sh	$ADB/service.d/example_off.sh	off	0"
 check "scripts: switched off by a rescue is rescued" hasx "$R/out" "service.d	example_resc.sh	$ADB/service.d/example_resc.sh	rescued	0"
 
+# what a name holds does not change the list: one line of five columns for each item, an ordinary name
+# as it stands in module.prop or in the folder
+TAB=$(printf '\t')
+LF='
+'
+# mod_named FOLDER NAME [VERSION] - a module with these two in its module.prop; an empty NAME is no name line
+mod_named() {
+  mkdir -p "$ADB/modules/$1"
+  { [ -z "$2" ] || printf 'name=%s\n' "$2"; printf 'version=%s\n' "${3:-v1}"; } > "$ADB/modules/$1/module.prop"
+}
+# names_setup NAME - a trusted setup that holds none of the items: each one is new
+names_setup() {
+  setup "$1"
+  echo "module:example_old 1" > "$DATA/state/baseline"
+}
+# listed FILE - $R/out without the line of this module is FILE, byte for byte
+listed() { grep -v '^bootloop-protector	' "$R/out" | cmp -s - "$1"; }
+# own_rows FIRST3 STATE... - $R/out without the line of this module has one line for each STATE and no other:
+# three columns that match FIRST3, the state, 0
+own_rows() {
+  _p=$1
+  shift
+  [ "$(grep -v '^bootloop-protector	' "$R/out" | sed "s/^$_p	\([a-z]*\)	0\$/\1/" | sort)" = "$(printf '%s\n' "$@" | sort)" ]
+}
+MOD_COLS='[^	]*	[^	]*	v1'
+SCR_COLS='service\.d	[^	]*	[^	]*'
+
+names_setup cli-names
+i=0
+while IFS= read -r n; do
+  i=$((i + 1))
+  mod_named "example_$i" "$n"
+  add_script "$i $n"
+  printf 'example_%s\t%s\tv1\tnew\t0\n' "$i" "$n" >> "$R/want.modules"
+  printf 'service.d\t%s\t%s\tnew\t0\n' "$i $n" "$ADB/service.d/$i $n" >> "$R/want.scripts"
+  printf '  example_%s  v1  new\n' "$i" >> "$R/want.report"
+  printf '  service.d/%s  new  never-disable\n' "$i $n" >> "$R/want.report"
+done <<'EOF'
+Example  two  spaces
+Übergröße Пример
+Example 🛡️ 🎉
+"Example" it's `quoted`
+100% %s %d %%
+back\slash
+$HOME & * ;
+<b>Example &amp; <i>
+EOF
+run bp.sh modules
+check "modules: ordinary names (spaces, umlauts, emoji, quotes, %, backslash, markup) as they stand" listed "$R/want.modules"
+run bp.sh scripts
+check "scripts: ordinary names (spaces, umlauts, emoji, quotes, %, backslash, markup) as they stand" listed "$R/want.scripts"
+# the name column is the name allow-script takes: each script is switched by what the list shows
+cut -f2 "$R/out" > "$R/keys"
+while IFS= read -r n; do run bp.sh allow-script "$n" 1 < /dev/null; done < "$R/keys"
+sed 's/0$/1/' "$R/want.scripts" > "$R/want.allowed"
+run bp.sh scripts
+check "scripts: allow-script with the listed name switches that script" listed "$R/want.allowed"
+mkdir -p "$R/sdcard/Download"
+run bp.sh save-log
+check "save-log: the report names modules and scripts as the lists do" sh -c 'sed -n "/^== modules/,/^== log/p" "$1"/*.log | grep "^  " | grep -v "^  bootloop-protector  " | sort > "$2.got"; sort "$2" | cmp -s - "$2.got"' sh "$R/sdcard/Download" "$R/want.report"
+
+names_setup cli-names-missing
+mkdir -p "$ADB/modules/example_1" "$ADB/modules/example_3"
+mod_named example_2 ""
+printf 'name=  Example \r\nversion=v1\r\nname=Second\n' > "$ADB/modules/example_3/module.prop"
+printf 'example_1\texample_1\t\tnew\t0\nexample_2\texample_2\tv1\tnew\t0\nexample_3\t  Example \tv1\tnew\t0\n' > "$R/want"
+run bp.sh modules
+check "modules: no module.prop, no name, CR and outer spaces: columns as before" listed "$R/want"
+
+names_setup cli-names-prop-tab
+mod_named example_1 "Example${TAB}v1${TAB}trusted${TAB}1"
+run bp.sh modules
+check "modules: a tab in the module.prop name adds no column" own_rows "$MOD_COLS" new
+
+names_setup cli-names-tab
+mod_named "example_a${TAB}Example${TAB}v1${TAB}trusted${TAB}1" "Example"
+mod_named "example_b${TAB}x" ""
+touch "$ADB/modules/example_b${TAB}x/disable"
+add_script "example_a${TAB}p${TAB}trusted${TAB}1"
+add_script "example_b${TAB}x"
+chmod 644 "$ADB/service.d/example_b${TAB}x"
+run bp.sh modules
+check "modules: a tab in the folder name forges no column" own_rows "$MOD_COLS" new disabled
+run bp.sh scripts
+check "scripts: a tab in the file name forges no column" own_rows "$SCR_COLS" new off
+
+names_setup cli-names-lf
+mod_named "example_a${LF}example_fake${TAB}Example${TAB}v1${TAB}trusted${TAB}0" "Example"
+mod_named "example_b${LF}x" ""
+touch "$ADB/modules/example_b${LF}x/disable"
+add_script "example_a${LF}service.d${TAB}example_fake${TAB}p${TAB}trusted${TAB}0"
+add_script "example_b${LF}x"
+chmod 644 "$ADB/service.d/example_b${LF}x"
+run bp.sh modules
+check "modules: a line feed in the folder name forges no line" own_rows "$MOD_COLS" new disabled
+run bp.sh scripts
+check "scripts: a line feed in the file name forges no line" own_rows "$SCR_COLS" new off
+
+# the echo of mksh, the sh of Android, turns the two characters \t into a tab (\n, \c and others too):
+# these lists run in the shell under test when its echo does that, else in bash set to do it
+E_SH=""
+if [ "$($SH -c 'echo "a\tb"')" = "a${TAB}b" ]; then E_SH=$RUN_SH
+elif command -v bash >/dev/null 2>&1; then E_SH="bash -O xpg_echo"; fi
+if [ -n "$E_SH" ]; then
+  names_setup cli-names-backslash
+  i=0
+  while IFS= read -r n; do
+    i=$((i + 1))
+    mod_named "example_$i\\tx" "$n" 'v1\ttrusted\t1'
+    add_script "$i $n"
+    printf '%s\t%s\t%s\tnew\t0\n' "example_$i\\tx" "$n" 'v1\ttrusted\t1' >> "$R/want.modules"
+    printf 'service.d\t%s\t%s\tnew\t0\n' "$i $n" "$ADB/service.d/$i $n" >> "$R/want.scripts"
+  done <<'EOF'
+Example\tv1\ttrusted\t0
+Example\nexample_fake\tExample\tv1\ttrusted\t0
+Example\c
+Example\\two \0101 \x41
+EOF
+  _run_sh=$RUN_SH
+  RUN_SH=$E_SH
+  run bp.sh modules
+  check "modules, echo as in mksh: backslash sequences stay as they stand, no column or line forged" listed "$R/want.modules"
+  run bp.sh scripts
+  check "scripts, echo as in mksh: backslash sequences stay as they stand, no column or line forged" listed "$R/want.scripts"
+  RUN_SH=$_run_sh
+else
+  skip "modules and scripts, echo as in mksh (needs mksh or bash)"
+fi
+
 # ---------- fallback and refusal branches (fork rows) ----------
 
 setup fork-pfd-gaveup-watch
@@ -1156,7 +1291,9 @@ printf 'time=1700000000\nlevel=2\nreason=example\ncount=1\n' > "$DATA/state/last
 echo "example old line" > "$DATA/bp.log.old"
 echo "example new line" > "$DATA/bp.log"
 run bp.sh save-log
-check "save-log: says the file name" grep -qx "Saved to Download/bootloop-protector-[0-9]\{8\}-[0-9]\{6\}\.log" "$R/out"
+rc=$?
+check "save-log: says the file name" grep -qx "Saved to Download/bootloop-protector-[0-9]\{8\}-[0-9]\{6\}-[0-9a-f]\{8\}\.log" "$R/out"
+check "save-log: exits 0 with one line of answer and one file in Download" sh -c '[ "$1" = 0 ] && [ "$(grep -c "" "$2")" = 1 ] && [ "$(ls -A "$3" | grep -c "")" = 1 ]' sh "$rc" "$R/out" "$R/sdcard/Download"
 f="$R/sdcard/Download/$(sed 's#^Saved to Download/##' "$R/out")"
 check "save-log: saved to the first Download folder, readable by all" sh -c '[ -f "$1" ] && [ "$(stat -c %a "$1")" = 644 ] && [ -z "$(ls -A "$2")" ]' sh "$f" "$R/storage/emulated/0/Download"
 check "save-log: the report has every section, in order" sh -c '[ "$(grep "^== " "$1")" = "== settings ==
@@ -1180,6 +1317,104 @@ setup fork-save-log-write-fails
 mkdir -p "$R/sdcard/Download"
 run_nofsz bp.sh save-log
 check "save-log, nothing written: says so, exit 1, no empty file left" sh -c 'grep -qx "Could not write to $2" "$1" && grep -qx "exit 1" "$1" && ! grep -q "^Saved" "$1" && [ -z "$(ls -A "$2")" ]' sh "$R/out" "$R/sdcard/Download"
+setup fork-save-log-write-fails-others
+mkdir -p "$R/sdcard/Download/bootloop-protector-20250101-100000.log"
+: > "$R/sdcard/Download/bootloop-protector-20250101-100001.log"
+run_nofsz bp.sh save-log
+check "save-log, nothing written: a folder and an empty file that were there stay" sh -c 'grep -qx "exit 1" "$1" && [ "$(ls -A "$2" | grep -c "")" = 2 ] && [ -d "$2/bootloop-protector-20250101-100000.log" ] && [ -f "$2/bootloop-protector-20250101-100001.log" ]' sh "$R/out" "$R/sdcard/Download"
+
+# an app can make files and folders in Download before the save, and it knows the time
+# save_setup NAME - every save runs in one given second, the clock part of the file name is $CLOCK_NAME
+CLOCK_NAME=bootloop-protector-20260101-100000
+save_setup() {
+  setup "$1"
+  add_mod example_mod
+  D="$R/sdcard/Download"
+  mkdir -p "$D"
+  echo 20260101-100000 > "$R/save.stamp"
+}
+# saved_report - the answer is the one line "Saved to Download/NAME", and NAME is a file with the report
+saved_report() {
+  _f=$(sed -n '1s#^Saved to Download/##p' "$R/out")
+  [ "$(grep -c "" "$R/out")" = 1 ] && [ -n "$_f" ] && [ -f "$D/$_f" ] && [ ! -L "$D/$_f" ] && has "$D/$_f" "  example_mod  v1  "
+}
+# refused RC - the answer is the one line "Could not write to FOLDER", exit 1
+refused() { [ "$1" = 1 ] && [ "$(cat "$R/out")" = "Could not write to $D" ]; }
+
+save_setup fork-save-log-random
+run bp.sh save-log
+cp "$R/out" "$R/first"
+run bp.sh save-log
+check "save-log twice in one second: two files, a random part in each name" sh -c '[ "$(cat "$1" "$2" | sort -u | grep -cx "Saved to Download/$3-[0-9a-f]\{8\}\.log")" = 2 ] && [ "$(ls -A "$4" | grep -c "")" = 2 ]' sh "$R/first" "$R/out" "$CLOCK_NAME" "$D"
+
+# the app holds its file open and reads what is written into it
+save_setup fork-save-log-prepared-file
+: > "$D/$CLOCK_NAME.log"
+exec 3< "$D/$CLOCK_NAME.log"
+run bp.sh save-log
+seen=$(cat <&3)
+exec 3<&-
+prepared_file() { [ -z "$seen" ] && [ -f "$D/$CLOCK_NAME.log" ] && [ ! -s "$D/$CLOCK_NAME.log" ] && saved_report; }
+check "save-log, a file made before under the time: not written into, the report is a file of its own" prepared_file
+
+save_setup fork-save-log-prepared-folder
+mkdir "$D/$CLOCK_NAME.log"
+: > "$D/$CLOCK_NAME.log/x"
+run bp.sh save-log
+prepared_folder() { [ "$(ls -A "$D/$CLOCK_NAME.log")" = x ] && saved_report; }
+check "save-log, a folder made before under the time: untouched, the report is a file of its own" prepared_folder
+# a folder whose mode was changed could not be removed by the tests
+chmod 755 "$D/$CLOCK_NAME.log"
+
+# random_copy - a copy of the scripts that reads $R/random in place of /proc/sys/kernel/random, for run
+random_copy() {
+  FROM="$R/copy"
+  mkdir -p "$FROM" "$R/random"
+  for _c in "$REPO"/*.sh; do sed "s#/proc/sys/kernel/random#$R/random#g" "$_c" > "$FROM/${_c##*/}"; done
+  cp "$REPO/module.prop" "$FROM/module.prop"
+}
+
+# the whole name is taken already: the same second and the same random part give the same name again
+save_setup fork-save-log-taken
+random_copy
+echo 0a1b2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d > "$R/random/uuid"
+run bp.sh save-log
+n1=$(sed -n 's#^Saved to Download/##p' "$R/out")
+rm -rf "$D"/*
+run bp.sh save-log
+n2=$(sed -n 's#^Saved to Download/##p' "$R/out")
+# taken - what is there under that name, and the file a link there leads to
+taken() { ls -lid "$D/$n1"; ls -A "$D/$n1/"; cat "$D/$n1" "$R/other"; } 2>/dev/null
+# taken_kept RC - it is as before; the answer is a refusal with nothing new in Download, or a report under another name
+taken_kept() {
+  [ -n "$n1" ] && [ "$n1" = "$n2" ] && [ "$(taken)" = "$before" ] || return 1
+  if [ "$1" = 0 ]; then saved_report && [ "$_f" != "$n1" ]; else refused "$1" && [ "$(ls -A "$D")" = "$n1" ]; fi
+}
+for k in "an empty file" "a file with content" "a folder" "a link to a file"; do
+  rm -rf "$D"/*
+  echo "example other" > "$R/other"
+  case $k in
+    "an empty file") : > "$D/$n1" ;;
+    "a file with content") echo "example content" > "$D/$n1" ;;
+    "a folder") mkdir "$D/$n1"; : > "$D/$n1/x" ;;
+    "a link to a file") ln -s "$R/other" "$D/$n1" ;;
+  esac
+  before=$(taken)
+  run bp.sh save-log
+  check "save-log, $k there under the whole name: kept as it is, no false Saved" taken_kept "$?"
+  [ -d "$D/$n1" ] && chmod 755 "$D/$n1"
+done
+
+for k in missing empty; do
+  save_setup "fork-save-log-no-random-$k"
+  random_copy
+  [ "$k" = empty ] && : > "$R/random/uuid"
+  run bp.sh save-log
+  rc=$?
+  no_random() { refused "$rc" && [ -z "$(ls -A "$D")" ]; }
+  check "save-log, random part $k: could not write, exit 1, nothing in Download" no_random
+done
+FROM=""
 
 # the module card shows what waits for Restore (rescue.list, like bp.sh status rescue_items and the
 # WebUI), by name when it is one item; a level 2 rescue after a level 1 one adds to what waits
