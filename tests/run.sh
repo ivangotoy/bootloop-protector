@@ -4,7 +4,7 @@
 # Syntax checks of every script, then the real module scripts run against a
 # fake /data/adb (BP_ROOT, see common.sh) with stub Android commands.
 # BP_TEST_SH picks the shell that runs the module scripts (default: sh).
-# tests/module-ci-release.sh runs .forgejo/module-ci.sh release against a fake forge.
+# tests/module-ci-release.sh runs .forgejo/module-ci.sh (build, test, release) against a fake forge.
 # tests/webui.js runs the WebUI script of webroot/index.html under node (skipped without node).
 # tests/ is not part of the module zip (.forgejo/module-ci.conf lists what is packed).
 
@@ -98,8 +98,8 @@ cat > "$W/bin/setprop" <<'EOF'
 #!/bin/sh
 echo "setprop $*" >> "$STUB_R/calls"
 EOF
-# no process ever matches unless a test adds $R/pidof, whose pids are above
-# any pid_max: nothing real can be signalled
+# no process ever matches unless a test adds $R/pidof, whose pids are above any pid_max
+# or belong to processes the test started: nothing else can be signalled
 printf '#!/bin/sh\n[ -x "$STUB_R/pidof" ] && exec "$STUB_R/pidof" "$@"\nexit 1\n' > "$W/bin/pidof"
 # pgrep finds no process; each call is recorded
 printf '#!/bin/sh\necho "pgrep $*" >> "$STUB_R/calls"\nexit 1\n' > "$W/bin/pgrep"
@@ -1405,7 +1405,8 @@ check "service: a changed script is trusted with its new checksum by the next bo
 # Android commands the rows below reach through PATH: getevent prints $STUB_R/getevent.out and,
 # while a row keeps $STUB_R/getevent.hold (the path of a real sleep), records its pid and stays
 # running like the real one, so the watcher is stopped by service.sh while it is alive;
-# cut answers the parent pid of a fake zygote (pid above any pid_max) from $STUB_R/zygote.ppid
+# cut answers the parent pid of a test's zygote (a pid above any pid_max, or the one in
+# $STUB_R/zygote.pid) from $STUB_R/zygote.ppid
 REAL_CUT=$(command -v cut)
 REAL_SLEEP=$(command -v sleep)
 cat > "$W/bin/getevent" <<'EOF'

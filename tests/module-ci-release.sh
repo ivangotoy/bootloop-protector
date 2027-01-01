@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline end-to-end run of `.forgejo/module-ci.sh release` against tests/fake-forge.py.
+# Offline runs of `.forgejo/module-ci.sh`: build, test, and release against tests/fake-forge.py.
 #   bash tests/module-ci-release.sh      (tests/run.sh calls it; prints ok/FAIL lines)
 # Needs bash, python3, git and curl. Nothing leaves 127.0.0.1: origin is a local bare repo
 # (git url.insteadOf), the build cases' upstreams are local too, the forge API is the fake
