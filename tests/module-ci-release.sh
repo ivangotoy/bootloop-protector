@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline runs of `.forgejo/module-ci.sh`: build, test, and release against tests/fake-forge.py.
 #   bash tests/module-ci-release.sh      (tests/run.sh calls it; prints ok/FAIL lines)
-# Needs bash, python3, git and curl. Nothing leaves 127.0.0.1: origin is a local bare repo
+# Needs bash, python3, git, curl, zip and unzip. Nothing leaves 127.0.0.1: origin is a local bare repo
 # (git url.insteadOf), the build cases' upstreams are local too, the forge API is the fake
 # server, and curl/git are wrappers that log their argv before running the real tools.
 set -u
@@ -44,6 +44,7 @@ export PATH="$W/py:$PATH"
 cat > "$W/bin/curl" <<EOF
 #!/bin/sh
 f=\$(mktemp "\$MCI_LOG/curl.XXXXXX") && printf '%s\n' "\$@" > "\$f"
+for a in "\$@"; do case "\$a" in @*) stat -c %a "\${a#@}" >> "\$MCI_LOG/header-modes" ;; esac; done
 [ -n "\${RELEASE_TOKEN+x}\${FORGEJO_TOKEN+x}\${GITHUB_TOKEN+x}" ] && echo curl >> "\$MCI_LOG/token-env"
 exec "$REAL_CURL" "\$@"
 EOF
@@ -95,9 +96,81 @@ exec "$(command -v unzip)" "\$@"
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$W/nosleep/sleep"
 chmod 755 "$W/unzip/unzip" "$W/nosleep/sleep"
+# the build and the test step of a scenario: setpriv changes no user and runs no kill (`kill -9 -- -1`
+# as the test user would end this session), chown does nothing
+mkdir -p "$W/step"
+cat > "$W/step/setpriv" <<'EOF'
+#!/bin/sh
+case " $* " in *" kill "*) exit 0 ;; esac
+while [ $# -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done
+exec "$@"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$W/step/chown"
+chmod 755 "$W/step/setpriv" "$W/step/chown"
+# exchange.py SRC zip|desc: what the build user can do to a build result in the checkout SRC after the
+# build step: put other content in it, and the new sha256 in place of the old one in every file below SRC
+cat > "$W/exchange.py" <<'EOF'
+import hashlib, os, sys, zipfile
+src, what = sys.argv[1:]
+p = os.path.join(src, ".ci-out", {"zip": "module.zip", "desc": "desc"}[what])
+old = open(p, "rb").read()
+if what == "zip":
+    z = zipfile.ZipFile(p); items = [(i, z.read(i)) for i in z.infolist()]; z.close()
+    with zipfile.ZipFile(p + ".n", "w") as o:
+        for i, d in items: o.writestr(i, d + b"\n# example exchanged\n" if i.filename == "service.sh" else d)
+else:
+    open(p + ".n", "w").write("example exchanged\n")
+os.replace(p + ".n", p)
+a, b = (hashlib.sha256(x).hexdigest().encode() for x in (old, open(p, "rb").read()))
+for d, ds, fs in os.walk(src):
+    if ".git" in ds: ds.remove(".git")
+    for f in (os.path.join(d, n) for n in fs):
+        if os.path.isfile(f) and not os.path.islink(f):
+            t = open(f, "rb").read()
+            if a in t: open(f, "wb").write(t.replace(a, b))
+EOF
+# a process of the build user that waits for the release step to read a build result (RUN_PATH): after
+# the first read of .ci-out/module.zip or .ci-out/desc, by name or as stdin, that file is exchanged
+mkdir -p "$W/race-read"
+for t in cp sha256sum head cat; do
+  cat > "$W/race-read/$t" <<EOF
+#!/bin/sh
+in=\$(readlink "/proc/\$\$/fd/0")
+"$(command -v "$t")" "\$@"
+rc=\$?
+for a in "\$@" "\$in"; do
+  case "\$a" in
+    */src/.ci-out/module.zip) k=zip ;;
+    */src/.ci-out/desc) k=desc ;;
+    *) continue ;;
+  esac
+  src=\${a%/.ci-out/*}
+  mkdir "\$src/../exchanged-\$k" 2>/dev/null && "$W/py/python3" -I "$W/exchange.py" "\$src" "\$k"
+done
+exit \$rc
+EOF
+  chmod 755 "$W/race-read/$t"
+done
 
+# released JSON (in the seed): the forge's tag of the version JSON names, at HEAD, as the publish makes it.
+# LAST_TAG=none: no such tag; =side: at a commit that is not in main. No tag without a usable name
+released() {
+  local v c=HEAD
+  v=$(printf '%s' "$1" | json_get version) && "$REAL_GIT" check-ref-format "refs/tags/$v" || return 0
+  case "${LAST_TAG:-}" in
+    none) return 0 ;;
+    side) c=$("$REAL_GIT" commit-tree -p HEAD -m "example side release" "HEAD^{tree}") || return 1 ;;
+  esac
+  "$REAL_GIT" push -q "$S/origin.git" "$c:refs/tags/$v"
+}
+# step build|test SHA: that step of the workflow in $S, without a token, with the usual umask of root
+step() {
+  (cd "$S" && umask 022 && env -u WORK -u OUT -u BUILD_UID GIT_ALLOW_PROTOCOL=file PATH="$W/step:$PATH" TMPDIR="$S/tmp" \
+    SERVER_URL=http://127.0.0.1:1 REPOSITORY="$REPOSITORY" BASE_SHA="$2" \
+    timeout 60 bash "$REPO/.forgejo/module-ci.sh" "$1" src) > "$S/$1.out" 2>&1
+}
 # scenario NAME CONF_LINES VERSION FAIL - fork main (BASE, upstream's one commit merged in)
-# from this tree, a build of BASE like the build step makes (it merges nothing), then the release
+# from this tree, the real build step on a checkout of the dispatched commit, then the release
 scenario() {
   S="$W/$1" OUTLOG="$W/$1/out"
   RC=99
@@ -105,12 +178,15 @@ scenario() {
   : > "$S/calls"
   export HOME="$S/home" GIT_CONFIG_GLOBAL="$S/gitconfig" GIT_CONFIG_NOSYSTEM=1
   printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
-  (cd "$REPO" && tar -c --exclude=./.git --exclude=./.ci-out .) | tar -x -C "$S/seed"
+  (cd "$REPO" && tar -c --exclude=./.git --exclude=./.ci-out --exclude=./.ci-home .) | tar -x -C "$S/seed"
   [ -n "$2" ] && printf '%s\n' "$2" >> "$S/seed/.forgejo/module-ci.conf"
   [ -n "${CL_EXTRA:-}" ] && printf '%s\n' "$CL_EXTRA" >> "$S/seed/CHANGELOG.md"
+  # BAD_BUILD=function: the module's build() runs it in the tree after the normal build
+  [ -n "${BAD_BUILD:-}" ] && { echo 'eval "example_$(declare -f build)"'; declare -f "$BAD_BUILD"; echo "build() { example_build; $BAD_BUILD; }"; } >> "$S/seed/.forgejo/module-ci.conf"
+  # SUITE=text: the tree's tests/run.sh, and the real test step runs between build and release
+  [ -n "${SUITE:-}" ] && printf '%s\n' "$SUITE" > "$S/seed/tests/run.sh"
   # the fork's last published update.json: none unless LAST_JSON gives one
   rm -f "$S/seed/.forgejo/update.json"
-  [ -n "${LAST_JSON:-}" ] && printf '%s\n' "$LAST_JSON" > "$S/seed/.forgejo/update.json"
   if [ -n "$3" ]; then
     awk -v v="$3" '/^version=/ { print "version=" v; next } { print }' "$S/seed/module.prop" > "$S/module.prop"
     cp "$S/module.prop" "$S/seed/module.prop"
@@ -120,6 +196,12 @@ scenario() {
     cd "$S/seed"
     "$REAL_GIT" init -q
     "$REAL_GIT" add -A && "$REAL_GIT" commit -q -m "example base"
+    "$REAL_GIT" init -q --bare "$S/origin.git"
+    if [ -n "${LAST_JSON:-}" ]; then
+      released "$LAST_JSON"
+      printf '%s\n' "$LAST_JSON" > .forgejo/update.json
+      "$REAL_GIT" add .forgejo/update.json && "$REAL_GIT" commit -q -m "example update.json of the last release"
+    fi
     "$REAL_GIT" checkout -q -b up
     echo "upstream change" >> CHANGELOG.md
     "$REAL_GIT" commit -q -am "example upstream change"
@@ -127,15 +209,22 @@ scenario() {
     "$REAL_GIT" merge -q --no-ff --no-edit -m "example merge of upstream" up
     echo "fork change" >> LICENSE
     "$REAL_GIT" commit -q -am "example fork change"
-    "$REAL_GIT" init -q --bare "$S/origin.git"
     "$REAL_GIT" push -q "$S/origin.git" main:refs/heads/main
+    "$REAL_GIT" init -q --bare "$S/up.git"
+    "$REAL_GIT" push -q "$S/up.git" up:refs/heads/main
   ) || { bad "$1: fixture repos"; return 1; }
   BASE=$("$REAL_GIT" -C "$S/seed" rev-parse main)
-  # MAIN_MOVED_JSON: main moves on after the dispatch, with this update.json (another run's release)
+  # MAIN_MOVED_JSON: main moves on after the dispatch, with this update.json (another run's release, of
+  # the dispatched commit, or with MAIN_FIX=1 of a newer one)
   if [ -n "${MAIN_MOVED_JSON:-}" ]; then
     (
       set -e
       cd "$S/seed"
+      if [ -n "${MAIN_FIX:-}" ]; then
+        echo "# example repair" >> service.sh
+        "$REAL_GIT" commit -q -am "example repair"
+      fi
+      released "$MAIN_MOVED_JSON"
       printf '%s\n' "$MAIN_MOVED_JSON" > .forgejo/update.json
       "$REAL_GIT" add .forgejo/update.json && "$REAL_GIT" commit -q -m "example update.json of another run"
       "$REAL_GIT" push -q "$S/origin.git" main:refs/heads/main
@@ -157,33 +246,34 @@ scenario() {
     RUN_BASE=$("$REAL_GIT" -C "$S/seed" rev-parse side)
   fi
 
-  # what the build step leaves in .ci-out (module-ci.sh build, without the uid switch and the
-  # upstream check: tests below run the real build step for that).
-  # GIT_ALLOW_PROTOCOL=file here and in the release run: a URL no insteadOf maps fails
-  # instead of reaching the network
-  (
-    set -e
-    export GIT_ALLOW_PROTOCOL=file
-    "$REAL_GIT" clone -q "file://$S/origin.git" "$S/src"
-    cd "$S/src"
-    "$REAL_GIT" checkout -q -B main "$BASE"
-    up=$("$REAL_GIT" rev-parse "$BASE^^2")
-    mkdir .ci-out
-    printf 'nikakvo/bootloop-protector@main %s\n' "${up:0:12}" > .ci-out/desc
-    WORK="$S/src" OUT="$S/src/.ci-out"
-    pack_paths() {
-      python3 -I - "$OUT/module.zip" "$@" <<'PY'
-import os, sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    for p in sys.argv[2:]:
-        for f in ([p] if os.path.isfile(p) else sorted(os.path.join(d, n) for d, _, ns in os.walk(p) for n in ns)):
-            if not f.endswith(".gitkeep"):
-                z.write(f)
-PY
-    }
-    . .forgejo/module-ci.conf
-    build
-  ) || { bad "$1: build outputs"; return 1; }
+  # the checkout and the build step as the workflow runs them (stubs: $W/step). The conf's upstream is
+  # the local up.git. GIT_ALLOW_PROTOCOL=file here and in the release run: a URL no insteadOf maps
+  # fails instead of reaching the network
+  printf '[url "file://%s/up.git"]\n\tinsteadOf = https://github.com/nikakvo/bootloop-protector.git\n' "$S" >> "$GIT_CONFIG_GLOBAL"
+  GIT_ALLOW_PROTOCOL=file "$REAL_GIT" clone -q --branch main "file://$S/origin.git" "$S/src" &&
+    "$REAL_GIT" -C "$S/src" checkout -q --detach "$RUN_BASE" || { bad "$1: checkout"; return 1; }
+  : > "$S/build.out"; : > "$S/test.out"; : > "$S/before"
+  ls -A "$S" > "$S/before"
+  step build "$RUN_BASE"; RC=$?
+  # BUILD_TWICE=1: the build step once more in the same folder, with another zip (a newer file time)
+  if [ "$RC" = 0 ] && [ -n "${BUILD_TWICE:-}" ]; then
+    sha256sum < "$S/src/.ci-out/module.zip" > "$S/src/.git/example-first"
+    touch -d '2001-01-01 00:00:00' "$S/src/service.sh"
+    step build "$RUN_BASE"; RC=$?
+    [ "$(sha256sum < "$S/src/.ci-out/module.zip")" != "$(cat "$S/src/.git/example-first")" ] || { bad "$1: second build"; return 1; }
+  fi
+  if [ "$RC" != 0 ]; then
+    # STOP_OK=1: the build step may refuse what the build left; no release step runs then
+    OUTLOG="$S/build.out"; cp "$S/build.out" "$S/out"
+    [ -n "${STOP_OK:-}" ] || { bad "$1: build step"; RC=99; }
+    return 0
+  fi
+  if [ -n "${SUITE:-}" ]; then step test "$RUN_BASE" || { OUTLOG="$S/test.out"; bad "$1: test step"; RC=99; return 1; }; fi
+  cp "$S/src/.ci-out/module.zip" "$S/home/built.zip"
+  # SUMS=function: changes what the build step left next to src (runs in $S, gets the new names)
+  if [ -n "${SUMS:-}" ]; then
+    (cd "$S" && { ls -A | grep -vxF -f before > log/new || :; } && "$SUMS") || { bad "$1: sums"; return 1; }
+  fi
   # TAMPER=function: changes what the build left in .ci-out (runs in $S/src) before the release
   if [ -n "${TAMPER:-}" ]; then (cd "$S/src" && "$TAMPER") || { bad "$1: tamper"; return 1; }; fi
   # REJECT_PUSH=1: origin refuses every push from now on
@@ -224,7 +314,7 @@ EOF
 
   (cd "$S" && GIT_ALLOW_PROTOCOL=file PATH="${RUN_PATH:+$RUN_PATH:}$W/bin:$PATH" TMPDIR="$S/tmp" MCI_LOG="$S/log" SERVER_URL="$SERVER_URL" \
     REPOSITORY="$REPOSITORY" BASE_SHA="$RUN_BASE" FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN="$TOKEN" RUN_NUMBER="$RUN_NUMBER" UNZIP_FAULT="${UNZIP_FAULT:-}" MCI_RACE="${RACE:+$S/race}" MCI_PUSH_LOST="${PUSH_LOST:+$S/pushlost}" MCI_FETCH_FAIL="${FETCH_FAIL:+$S/fetchfail}" \
-    bash "$REPO/.forgejo/module-ci.sh" release "$S/src") > "$S/out" 2>&1
+    timeout 120 bash "$REPO/.forgejo/module-ci.sh" release src) > "$S/out" 2>&1
   RC=$?
   cp "$S/requests" "$S/requests.release" 2>/dev/null
   "$REAL_CURL" -fsS -o "$S/asset.zip" "$SERVER_URL/$REPOSITORY/releases/download/$TAG/$ZIP_NAME" 2>/dev/null || rm -f "$S/asset.zip"
@@ -274,12 +364,42 @@ retry_reads_only() {
   [ "$gets" -ge "${1:-1}" ]
 }
 not_published() { ! grep -q '^PATCH ' "$S/calls"; }
+# token_private: the token is in no argv, not in the output and in no file left behind (the fake forge's
+# own request log aside), and curl read it from a file of mode 600 every time
+token_private() {
+  no_token_in_argv && ! grep -qF -e "$TOKEN" "$S/out" &&
+    ! grep -rlF -e "$TOKEN" "$S" --exclude=requests --exclude=requests.release | grep -q . &&
+    { [ ! -e "$S/log/header-modes" ] || [ "$(sort -u "$S/log/header-modes")" = 600 ]; }
+}
+# the published zip against the one the build step left: same entries in the same order, same modes,
+# types and contents, module.prop's content aside
+zip_as_built() { python3 -I -c 'import sys, zipfile
+a, b = (zipfile.ZipFile(x) for x in sys.argv[1:])
+l = [[(i.filename, i.external_attr, i.compress_type, i.date_time, None if i.filename == "module.prop" else z.read(i)) for i in z.infolist()] for z in (a, b)]
+sys.exit(not l[0] or l[0] != l[1])' "$S/asset.zip" "$S/home/built.zip"; }
+# ... and against the commit: the files of the paths the conf packs, with the modes git has for them
+zip_as_commit() {
+  local paths
+  paths=$(cd "$S/src" && pack_paths() { printf '%s\n' "$@"; } && . .forgejo/module-ci.conf && build) || return 1
+  # shellcheck disable=SC2086
+  "$REAL_GIT" -C "$S/src" ls-tree -r "$BASE" -- $paths | python3 -I -c 'import sys, zipfile
+want = sorted((l.rstrip("\n").split("\t")[1], l[:6] == "100755") for l in sys.stdin if not l.rstrip("\n").endswith("/.gitkeep"))
+got = sorted((i.filename, bool(i.external_attr >> 16 & 0o100)) for i in zipfile.ZipFile(sys.argv[1]).infolist() if not i.is_dir())
+sys.exit(not want or want != got)' "$S/asset.zip"
+}
+died_re() { grep "^ERROR: " "$S/out" | grep -qiE -e "$1"; }
 died() { grep "^ERROR: " "$S/out" | grep -qF -e "$1"; }
 no_draft() { ! grep -q "^POST $A/releases auth$" "$S/calls"; }
 draft_deleted() { grep -qx "DELETE $A/releases/1 auth" "$S/calls" && not_published; }
 kept_published() { grep -qx "PATCH $A/releases/1 auth" "$S/calls" && ! grep -q '^DELETE ' "$S/calls"; }
 nothing_started() { no_draft && not_published; }
 update_committed() { [ "$("$REAL_GIT" --git-dir "$S/origin.git" log -1 --format=%s main 2>/dev/null)" = "update.json: $TAG (versionCode $VC)" ]; }
+refused_early() { # NAME TEXT [died_re: TEXT is a pattern]
+  check "$1: refused" bash -c '[ "$1" != 0 ]' _ "$RC"
+  check "$1: says why" "${3:-died}" "$2"
+  check "$1: no draft, nothing published" nothing_started
+  check "$1: header file removed" tmp_empty
+}
 
 conf_offset() { local v; v=$(sed -n 's/^VERSION_CODE_OFFSET=//p' "$REPO/.forgejo/module-ci.conf" | head -n1); echo "${v:-0}"; }
 BUILT_VC=$(sed -n 's/^versionCode=//p' "$REPO/module.prop" | head -n1)
@@ -323,6 +443,10 @@ check "release: token in no curl or git argv" no_token_in_argv
 check "release: RELEASE_TOKEN, FORGEJO_TOKEN and GITHUB_TOKEN are in the environment of no curl or git call" bash -c 'ls "$1"/curl.* "$1"/git.* >/dev/null 2>&1 && [ ! -e "$1/token-env" ]' _ "$S/log"
 check "release: git clone and the update.json push get the token from the environment" bash -c 'grep -qx clone "$1" && [ "$(grep -cx push "$1")" = 1 ]' _ "$S/log/git-env-auth"
 check "release: header file removed after success" tmp_empty
+check "release: token in no output and no file left behind, its header file has mode 600" token_private
+check "release: published zip has the entries, order, modes and contents of the built one (module.prop aside)" zip_as_built
+check "release: published zip holds exactly the packed files of the commit, with their modes" zip_as_commit
+check "release: module-ci.sh does not name this module" not grep -qi -e bootloop -e nikakvo "$REPO/.forgejo/module-ci.sh"
 check "release: main has no update.json yet: no python3 traceback in the log" not grep -q "^Traceback " "$S/out"
 check "release: every curl call has --connect-timeout 30 --max-time 600" curl_timeouts
 check "release: --retry on GET API calls only, never POST/PATCH/DELETE" retry_reads_only
@@ -438,7 +562,7 @@ export HOME="$S/home" GIT_CONFIG_GLOBAL="$S/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = Example Dev\n\temail = dev@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 cat > "$S/bin/setpriv" <<EOF
 #!/bin/sh
-case " \$* " in *" kill "*) echo "kill-requested \$*" >> "$S/setpriv-kills"; exit 0 ;; esac
+case " \$* " in *" kill "*) echo "kill-requested \$*" >> "$S/setpriv-kills"; exit "\${KILL_RC:-0}" ;; esac
 while [ \$# -gt 0 ]; do case "\$1" in --*) shift ;; *) break ;; esac; done
 tr '\\0' '\\n' < /proc/\$\$/environ > "$S/build-env"
 printf '%s\\n' "\$@" > "$S/setpriv-argv"
@@ -532,6 +656,25 @@ check "build step, .ci-out replaced by a link: the build user's processes are ki
 build_case nozip ':'
 check "build step, no zip: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: build left no .*/module.zip" "$2"' sh "$RC" "$D/log"
 check "build step, no zip: the build user's processes are killed" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
+KILL_RC=3 build_case killfail 'printf x > "$OUT/module.zip"'
+check "build step, the build user's processes cannot be killed: refused, says so" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: cannot end the processes of the build user (exit 3)" "$2"' sh "$RC" "$D/log"
+# by hand: the step called from another folder, and by a user who cannot write next to the tree
+byhand() { # NAME CWD: the build step on b-NAME/work once more, from CWD
+  (cd "$2" && env -u WORK -u OUT -u BUILD_UID PATH="$S/bin:$PATH" SERVER_URL=http://127.0.0.1:1 \
+    REPOSITORY=example/example_mod BASE_SHA="$("$REAL_GIT" -C "$D/work" rev-parse HEAD)" \
+    timeout 60 bash "$D/work/.forgejo/module-ci.sh" build "$D/work") > "$S/$1.log" 2>&1
+  RC=$?; OUTLOG="$S/$1.log"
+}
+build_case byhand 'printf x > "$OUT/module.zip"'
+mkdir -p "$S/elsewhere"
+byhand byhand-cwd "$S/elsewhere"
+check "build step by hand from another folder: exits 0, zip and desc left" sh -c '[ "$1" = 0 ] && [ -f "$2/module.zip" ] && [ -f "$2/desc" ]' sh "$RC" "$D/work/.ci-out"
+# the folder as that user finds it: nothing next to the tree but what this harness put there
+build_case byhand-ro 'printf x > "$OUT/module.zip"'
+mkdir "$S/ro" && mv "$D/work" "$S/ro/work" && D="$S/ro" && chmod 555 "$D"
+byhand byhand-ro "$D"
+chmod 755 "$D"
+check "build step by hand, the folder next to the tree not writable: exits 0, zip and desc left" sh -c '[ "$1" = 0 ] && [ -f "$2/module.zip" ] && [ -f "$2/desc" ]' sh "$RC" "$D/work/.ci-out"
 # the runner's file-command files: the runner puts their lines into the environment and PATH of every
 # later step (the release step holds the token), so the build user must leave them as they were
 FC=1 build_case fc-clean 'printf x > "$OUT/module.zip"'
@@ -610,6 +753,8 @@ check "test step: the build user's processes are killed after the suite" grep -q
 test_case fail 1
 check "test step, failing suite: exits non-zero and says so" sh -c '[ "$1" != 0 ] && grep -q "ERROR: tests failed" "$2"' sh "$RC" "$D/log"
 check "test step, failing suite: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -- -1' "$S/setpriv-kills"
+KILL_RC=3 test_case killfail 0
+check "test step, the build user's processes cannot be killed: refused, says so" sh -c '[ "$1" != 0 ] && grep -q "^ERROR: cannot end the processes of the build user (exit 3)" "$2"' sh "$RC" "$D/log"
 test_case none none
 check "test step, no tests/run.sh: refused" sh -c '[ "$1" != 0 ] && grep -q "ERROR: no tests/run.sh" "$2"' sh "$RC" "$D/log"
 FC=1 test_case fc-pass 0
@@ -643,6 +788,23 @@ check "same commit released again, main moved: update.json committed on the move
 check "same commit released again, main moved: zip versionCode above main's update.json ($((MOVED_VC + 1)))" bash -c '[ "$(sed -n "s/^versionCode=//p" <<<"$1")" = "$2" ]' _ "$(zip_prop "$S/asset.zip")" "$((MOVED_VC + 1))"
 check "same commit released again, main moved: update.json versionCode above the earlier one" [ "$(origin_show .forgejo/update.json | json_get versionCode)" = "$((MOVED_VC + 1))" ]
 
+# a failed older run started again after a newer commit was released: main's update.json names a version
+# whose tag is not in the dispatched commit, which would go out as an update to every phone
+LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' MAIN_FIX=1 MAIN_MOVED_JSON="{\"version\": \"v0-ci6\", \"versionCode\": $MOVED_VC}" scenario older-commit "" "" ""
+refused_early "older commit after a newer release" "v0-ci6"
+check "older commit after a newer release: update.json on main still names the newer release" [ "$(origin_show .forgejo/update.json | json_get version)" = v0-ci6 ]
+check "older commit after a newer release: token in no argv, output or file left behind" token_private
+# a last release no commit of main can contain stops nothing: its tag is unknown, or not in main; nor
+# does an update.json without a version, or with one that is no tag name
+LAST_TAG=none LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' scenario last-notag "" "" ""
+check "last release's tag unknown: released" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$RC" "$(origin_show .forgejo/update.json | json_get version)" "$TAG"
+LAST_TAG=side LAST_JSON='{"version": "v0-ci1", "versionCode": 1}' scenario last-sidetag "" "" ""
+check "last release's tag not in main: released" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$RC" "$(origin_show .forgejo/update.json | json_get version)" "$TAG"
+LAST_JSON='{"version": "v1.3&x|y (z)-ci1", "versionCode": 1}' scenario last-oddname "" "" ""
+check "last release's version is no tag name: released" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$RC" "$(origin_show .forgejo/update.json | json_get version)" "$TAG"
+LAST_JSON='{"versionCode": 1}' scenario last-noversion "" "" ""
+check "update.json without a version: released" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$RC" "$(origin_show .forgejo/update.json | json_get version)" "$TAG"
+
 # the changelog section after the last release goes into the body after its four lines, as written: a
 # `$(...)`, quotes, backslashes and a line shaped like the sha256 line stay text and come after the real one
 CL_SEC=$(printf '%s\n' '' '### Fork fixes after v0-ci1' '' "* example \`\$(touch $W/notes-ran)\` \"quoted\" back\\slash & | 'single'" \
@@ -659,6 +821,7 @@ check "release with a changelog section: nothing in it ran" [ ! -e "$W/notes-ran
 # own message, makes no draft and leaves no header file
 
 t_desc_link() { rm -f .ci-out/desc && ln -s module.zip .ci-out/desc; }
+# the bad zips come from the module's own build() (BAD_BUILD), not from a change after the build step
 t_zip_noprop() { python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("LICENSE", "example\n")' .ci-out/module.zip; }
 t_zip_badvc() { python3 -I -c 'import re, sys, zipfile
@@ -666,14 +829,51 @@ src = zipfile.ZipFile(sys.argv[1]); items = [(i.filename, src.read(i)) for i in 
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     for n, d in items:
         z.writestr(n, re.sub(rb"(?m)^versionCode=.*$", b"versionCode=7x", d) if n == "module.prop" else d)' .ci-out/module.zip; }
-
-refused_early() {
-  check "$1: refused" bash -c '[ "$1" != 0 ]' _ "$RC"
-  check "$1: says why" died "$2"
-  check "$1: no draft, nothing published" nothing_started
-  check "$1: header file removed" tmp_empty
-}
 TAMPER=t_desc_link scenario desc-link "" "" ""; refused_early "build desc planted as a link" "/.ci-out/desc is not a regular file"
+t_zip_link() { mv .ci-out/module.zip .ci-out/example.zip && ln -s example.zip .ci-out/module.zip; }
+t_zip_fifo() { rm .ci-out/module.zip && mkfifo .ci-out/module.zip; }
+TAMPER=t_zip_link scenario zip-link "" "" ""; refused_early "zip replaced by a link to the same zip" "/.ci-out/module.zip is not a regular file"
+TAMPER=t_zip_fifo scenario zip-fifo "" "" ""; refused_early "zip replaced by a named pipe" "/.ci-out/module.zip is not a regular file"
+# the build itself leaves a link as its zip: the build step or the release step refuses it
+t_build_link() { mv "$OUT/module.zip" "$WORK/example.zip"; ln -s "$WORK/example.zip" "$OUT/module.zip"; }
+STOP_OK=1 BAD_BUILD=t_build_link scenario build-link "" "" ""; refused_early "zip left as a link by the build" "module.zip" died_re
+
+# the release publishes what the build step left: the build user owns src and can exchange the zip or
+# desc after the build step, and every copy of their sums below src with them
+t_desc_swap() { python3 -I "$W/exchange.py" . desc; }
+SUITE="python3 -I '$W/exchange.py' . zip" scenario suite-swap "" "" ""; refused_early "zip exchanged by the test suite" "module\.zip" died_re
+check "zip exchanged by the test suite: token in no argv, output or file left behind" token_private
+TAMPER=t_desc_swap scenario desc-swap "" "" ""; refused_early "desc exchanged after the build step" "desc" died_re
+# what the build step left next to src is gone, or lacks the sum of one file
+s_gone() { while IFS= read -r f; do [ -z "$f" ] || rm -rf "./$f"; done < log/new; }
+s_without() {
+  local h; h=$(sha256sum < "src/.ci-out/$1" | cut -d' ' -f1)
+  while IFS= read -r f; do [ -z "$f" ] || find "./$f" -type f -exec sed -i "/$h/d" {} +; done < log/new
+}
+s_nozip() { s_without module.zip; }
+s_nodesc() { s_without desc; }
+SUMS=s_gone scenario sums-gone "" "" ""; refused_early "no sums from the build step" "sum|sha256" died_re
+SUMS=s_nozip scenario sums-nozip "" "" ""; refused_early "no sum of the zip from the build step" "module\.zip" died_re
+SUMS=s_nodesc scenario sums-nodesc "" "" ""; refused_early "no sum of desc from the build step" "desc" died_re
+# exchanged while the release step reads them: it stops, or goes on with what the build step left
+RUN_PATH=$W/race-read scenario swap-read "" "" ""
+swap_harmless() {
+  ls -d "$S"/exchanged-* >/dev/null 2>&1 || return 1
+  nothing_started || { zip_as_built && [ "$(rel_body)" = "$(body_head)" ]; }
+}
+check "zip and desc exchanged once the release step has read them: nothing but the build step's is published" swap_harmless
+# the steps in a row with nothing changed between them
+s_open() { while IFS= read -r f; do [ -z "$f" ] || find "./$f" ! -type l -perm /022; done < log/new > log/open; }
+SUMS=s_open SUITE='echo "ok   example"' scenario chain "" "" ""
+check "build, test and release in a row: released as built" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$RC" "$(rel_body)" "$(body_head)"
+check "build, test and release in a row: nothing the build step left next to src is writable by group or others" sh -c '[ -f "$1" ] && [ ! -s "$1" ]' sh "$S/log/open"
+BUILD_TWICE=1 scenario build-twice "" "" ""
+check "build step run twice in the same folder: released" [ "$RC" = 0 ]
+check "build step run twice in the same folder: published zip is the second one" zip_as_built
+scenario no-upstream 'UPSTREAM_URL=""' "" ""
+check "module without an upstream (empty desc): released, the body says fork main" bash -c '[ "$1" = 0 ] && grep -qF " ($2)." <<<"$3"' _ "$RC" "fork main" "$(rel_body)"
+scenario prebuilt 'prebuilt() { build; echo "example upstream 1.0" > "$OUT/upstream-desc"; }' "" ""
+check "module with prebuilt(): released, the body names its source" bash -c '[ "$1" = 0 ] && grep -qF " ($2)." <<<"$3"' _ "$RC" "example upstream 1.0" "$(rel_body)"
 # the build user plants a source sha and a merge bundle (what older builds left): the release
 # reads no sha from the build and releases the dispatched commit
 t_src_planted() {
@@ -684,8 +884,8 @@ TAMPER=t_src_planted scenario src-planted "" "" ""
 check "planted .ci-out/src and merge.bundle: released" [ "$RC" = 0 ]
 check "planted .ci-out/src and merge.bundle: update.json committed on the dispatched commit" [ "$("$REAL_GIT" --git-dir "$S/origin.git" rev-parse main^ 2>/dev/null)" = "$BASE" ]
 check "planted .ci-out/src and merge.bundle: changelog of the dispatched commit" [ "$(origin_show .forgejo/update.json | json_get changelog)" = "$SERVER_URL/$REPOSITORY/raw/commit/$BASE/CHANGELOG.md" ]
-TAMPER=t_zip_noprop scenario zip-noprop "" "" ""; refused_early "zip without module.prop" "zip has no module.prop at its root"
-TAMPER=t_zip_badvc scenario zip-badvc "" "" ""; refused_early "zip versionCode not a number" "built versionCode '7x' is not a number"
+BAD_BUILD=t_zip_noprop scenario zip-noprop "" "" ""; refused_early "zip without module.prop" "zip has no module.prop at its root"
+BAD_BUILD=t_zip_badvc scenario zip-badvc "" "" ""; refused_early "zip versionCode not a number" "built versionCode '7x' is not a number"
 LAST_JSON='{"version": ' scenario lastjson "" "" ""; refused_early "update.json on main not JSON" ".forgejo/update.json on main is not valid JSON"
 scenario floor "VERSION_CODE_FLOOR=100000" "" ""; refused_early "versionCode below the floor" "is below the floor 100000"
 RUN_PATH=$W/unzip UNZIP_FAULT=test-zip scenario zip-test "" "" ""; refused_early "zip test fails" "zip test failed"
@@ -695,7 +895,7 @@ scenario release-exists "" "" release-exists; refused_early "release with the ta
 t_sidecar() { python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "a") as z:
     z.writestr("example.bin", "example\n"); z.writestr("example.bin.sha256", "0" * 64 + "  example.bin\n")' .ci-out/module.zip; }
-TAMPER=t_sidecar scenario sidecar "" "" ""
+BAD_BUILD=t_sidecar scenario sidecar "" "" ""
 check "sidecar with a wrong hash: refused" bash -c '[ "$1" != 0 ]' _ "$RC"
 check "sidecar with a wrong hash: says why" grep -qF "sidecar example.bin.sha256 does not match example.bin" "$S/out"
 check "sidecar with a wrong hash: no draft, nothing published" nothing_started

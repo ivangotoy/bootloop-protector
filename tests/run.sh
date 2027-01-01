@@ -3047,7 +3047,8 @@ kill "$p"
 # ---------- .forgejo/module-ci.sh release, offline ----------
 
 if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
-   command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+   command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 &&
+   command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
   bash "$REPO/tests/module-ci-release.sh" > "$W/mci.out" 2>&1
   mrc=$?
   while IFS= read -r l; do
@@ -3059,7 +3060,7 @@ if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 &&
   done < "$W/mci.out"
   if [ "$mrc" != 0 ]; then bad "module-ci release harness exited $mrc"; tail -n 5 "$W/mci.out"; fi
 else
-  skip "module-ci release harness (needs bash, python3, git and curl)"
+  skip "module-ci release harness (needs bash, python3, git, curl, zip and unzip)"
 fi
 
 # ---------- WebUI script under node ----------
