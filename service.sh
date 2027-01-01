@@ -139,14 +139,35 @@ zygote_check() {
   zlast=$z
 }
 
+# uptime_get - UP = seconds since the start of the phone: they go on while it sleeps, and setting
+# the clock does not move them; empty when /proc/uptime holds no number
+uptime_get() {
+  UP=""
+  read -r UP _r 2>/dev/null < "${BP_ROOT:-}/proc/uptime"
+  UP=${UP%%.*}
+  case "$UP" in *[!0-9]*) UP="" ;; esac
+}
+
+# wait_start, waited - begin a wait, print the seconds since then. The clock counts only when
+# /proc/uptime gave no number at the start or gives none now
+wait_start() {
+  uptime_get
+  up_start=$UP
+  start=$(now)
+}
+waited() {
+  uptime_get
+  if [ -n "$up_start" ] && [ -n "$UP" ]; then echo $((UP - up_start)); else echo $(( $(now) - start )); fi
+}
+
 # ---------- 1. wait for the boot ----------
 
-start=$(now)
+wait_start
 while [ "$(getprop sys.boot_completed)" != 1 ]; do
   shutting_down && exit 0
   volkey_check
   zygote_check
-  if [ $(( $(now) - start )) -ge "$timeout" ]; then
+  if [ "$(waited)" -ge "$timeout" ]; then
     bp_log "Boot did not complete in ${timeout}s"
     if [ -f "$BP_STATE/gaveup" ]; then
       bp_log "Gave up earlier - not rebooting"
@@ -161,7 +182,7 @@ done
 # three presses the watcher read after the last poll (the boot completed in between) still count
 volkey_check
 volkey_stop
-bp_log "Boot completed in $(( $(now) - start ))s"
+bp_log "Boot completed in $(waited)s"
 
 # A rescue in post-fs-data runs before the clock is set - give it the real time now
 if [ -f "$BP_STATE/last-rescue" ]; then
@@ -174,8 +195,8 @@ fi
 
 # ---------- 2. stability window ----------
 
-end=$(( $(now) + 60 ))
-while [ "$(now)" -lt "$end" ]; do
+wait_start
+while [ "$(waited)" -lt 60 ]; do
   shutting_down && exit 0
   zygote_check
   sleep 3

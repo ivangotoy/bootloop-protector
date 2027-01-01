@@ -118,8 +118,12 @@ state_set() {
 
 now() { date +%s; }
 
-# charger_boot - the phone is in charger mode (charging while switched off)
-charger_boot() { [ "$(getprop ro.bootmode 2>/dev/null)" = charger ]; }
+# charger_boot - the phone is in charger mode (charging while switched off). Power held there can
+# go on into the full boot in the same kernel: ro.bootmode stays charger, but that is a normal boot
+charger_boot() {
+  [ "$(getprop ro.bootmode 2>/dev/null)" = charger ] &&
+    [ "$(getprop sys.boot_from_charger_mode 2>/dev/null)" != 1 ]
+}
 
 # list_clean FILE - list entries without comments, blank lines or CR
 list_clean() {

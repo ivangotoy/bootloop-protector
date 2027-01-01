@@ -14,6 +14,11 @@
 - An app can give a process of its own the name of SystemUI or of the zygote: such a process that ended and came
   again a few times led to a rescue, and it hid a SystemUI that was down; the watch, bp.sh status and
   restart-systemui now take only processes that run under the uid of SystemUI or, for the zygote, as root
+- Holding Power while the phone charges switched off goes on into the full boot on some phones; that boot
+  is now counted, watched and rescued like any other; before, it was taken for charger mode
+- The boot timeout and the 60 seconds after the boot are measured with the time since the start of the
+  phone; before, a clock that was set during the boot could reboot a healthy phone or count the boot as
+  good too soon
 - Releases (fork build): the command that ends what the build left running was refused by the kill of the
   build image and the error was hidden; it works now, and a kill that fails stops the release
 
