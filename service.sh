@@ -234,6 +234,7 @@ steady() {
   [ "$monitor" != 1 ] || { ui_start && [ "$US" = "$ustart" ]; }
 }
 
+zygotes=$(getprop ro.zygote)
 good_at=$(now)
 trusted=0
 zstart=""
@@ -342,7 +343,15 @@ while :; do
     fi
   fi
 
-  proc_start "$zlast"; zstart=$PS
-  ui_start; ustart=$US
+  # Remember only what this check found: the old pid of a process that is gone may belong to another
+  # program by now. And while zygote64 is away, zygote_pid names the 32-bit zygote, which runs on
+  # through every crash of zygote64. With nothing remembered the next poll is a full check again.
+  case "$zygotes" in
+    zygote64*) case " $(pidof zygote64) " in *" $z "*) ;; *) z="" ;; esac ;;
+  esac
+  proc_start "$z"; zstart=$PS
+  US=""
+  [ -z "$pid" ] || ui_start
+  ustart=$US
   if [ "$trusted" = 1 ]; then sleep 10; else sleep 5; fi
 done

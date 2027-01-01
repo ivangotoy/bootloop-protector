@@ -91,6 +91,8 @@ case "$1" in
   ro.bootmode) cat "$STUB_R/bootmode" 2>/dev/null ;;
   # build fingerprint from $STUB_R/fingerprint, none when it is missing
   ro.build.fingerprint) cat "$STUB_R/fingerprint" 2>/dev/null ;;
+  # which zygotes the phone has (zygote64_32 = two) from $STUB_R/ro.zygote, none when it is missing
+  ro.zygote) cat "$STUB_R/ro.zygote" 2>/dev/null ;;
 esac
 exit 0
 EOF
@@ -1726,6 +1728,37 @@ conf SYSTEMUI_MONITOR 0
 echo '[ "$n" = 20 ] && rm -r "$STUB_R/proc/99999980" "$STUB_R/pid.com.android.systemui"' > "$R/at"
 STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
 check "calm phone, SystemUI not watched: the polls start no process" nothing_started 3 40
+
+# the old pid of a SystemUI that is gone belongs to another program from the second poll on
+calm_phone fork-svc-calm-sysui-pid-reused
+cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && rm -r "$STUB_R/proc/99999980" "$STUB_R/pid.com.android.systemui"
+[ "$n" -ge 21 ] && [ -d "$STUB_R/proc" ] && { mkdir -p "$STUB_R/proc/99999980"; "$STUB_R/stat" 99999980 S 5 888; }
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone, SystemUI down and its pid reused: fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
+
+# a 64-bit and a 32-bit zygote (99999960): poll 20 finds zygote64 away, each of the next nine finds a
+# new one; the 32-bit one runs on. The sleeps are counted from the line $from of the log on
+for from in "Good boot" "Setup trusted"; do
+  calm_phone "fork-svc-calm-two-zygotes-${from%% *}"
+  conf SYSTEMUI_MONITOR 0
+  [ "$from" = "Setup trusted" ] || conf TRUST_MINUTES 60
+  sed -i "s/Setup trusted/$from/" "$R/sleep"
+  echo zygote64_32 > "$R/ro.zygote"
+  echo 99999960 | tee "$R/pid.zygote" > "$R/zygote.pid"
+  mkdir "$R/proc/99999960"
+  STUB_R=$R "$R/stat" 99999960 S 5 777
+  cat > "$R/at" <<'EOF'
+[ "$n" -ge 20 ] && [ "$n" -lt 30 ] && rm -rf "$STUB_R"/proc/9999999* "$STUB_R/pid.zygote64"
+[ "$n" -gt 20 ] && [ "$n" -lt 30 ] && {
+  p=$((99999970 + n)); mkdir "$STUB_R/proc/$p"; "$STUB_R/stat" $p S 5 $((800 + n)); echo $p > "$STUB_R/pid.zygote64"
+}
+EOF
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+  check "calm phone, two zygotes, after \"$from\": a crash loop of zygote64 is seen" has "$DATA/bp.log" "FAILURE: soft reboot loop"
+done
+check "calm phone, two zygotes: no process before the first crash" nothing_started 3 20
 
 setup fork-svc-soft-reboot-once
 add_mod example_mod

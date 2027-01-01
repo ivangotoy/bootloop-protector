@@ -5,6 +5,9 @@
 
 ### Fork changes after v1.7-ci26
 
+- The background watch of v1.8 could miss a loop of soft reboots on a phone with a 64-bit and a 32-bit zygote
+  (SystemUI monitor off), and a SystemUI that stays down when another program got its old process number;
+  both end in a rescue here
 - The lighter background watch of v1.8 also works when a full check finds more than one SystemUI process (a
   second user of the phone has one of its own); upstream then does the full check every time. In both, a
   SystemUI process that starts later is watched only from the next full check on
