@@ -2,6 +2,13 @@
 
 - Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
+### Fork changes after v1.7-ci26
+
+- Battery: after the trust point the watch for soft reboots and SystemUI crashes started about 8 processes
+  every 10 s for as long as the phone was awake. It still looks every 10 s, but first reads with the shell
+  alone whether zygote and SystemUI are the same running processes, and does the full check only when one
+  of them ended or changed
+
 ### Fork changes after v1.7-ci25
 
 - bp.sh allow-module bootloop-protector answers "ok" for 1 (the module is never disabled anyway) and

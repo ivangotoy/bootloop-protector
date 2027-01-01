@@ -210,6 +210,22 @@ down_logged=0
 restarts=""
 softs=""
 
+# seen PID... - sets SEEN to the parent and start time of each process, to nothing when one of
+# them has ended. Reads with the shell alone: it starts no process, as it runs all day.
+seen() {
+  SEEN=""
+  _ids=""
+  for _p in "$@"; do
+    { IFS= read -r _st < "${BP_ROOT:-}/proc/$_p/stat"; } 2>/dev/null || return 0
+    # after the last ")", as the name may hold spaces: state, parent, ... start time
+    # shellcheck disable=SC2086
+    set -- ${_st##*") "}
+    case "$1" in Z|X) return 0 ;; esac
+    _ids="$_ids$2 ${20} "
+  done
+  SEEN=$_ids
+}
+
 while :; do
   shutting_down && exit 0
   t=$(now)
@@ -245,10 +261,14 @@ while :; do
     # SystemUI comes back on its own after a soft reboot - give it time
     state_set sysui-ignore $((t + 90))
   fi
+  calm=0
+  [ -n "$z" ] && [ "$z" = "$zlast" ] && calm=1
   [ -n "$z" ] && zlast=$z
 
+  pid=""
   if [ "$monitor" = 1 ]; then
     pid=$(pidof "$SYSTEMUI")
+    [ -n "$pid" ] && [ "$pid" = "$pid_last" ] || calm=0
     if [ "$t" -lt "$(state_num sysui-ignore 0)" ]; then
       # Soft reboot or a restart asked from the WebUI
       pid_last=$pid
@@ -299,5 +319,16 @@ while :; do
     fi
   fi
 
-  if [ "$trusted" = 1 ]; then sleep 10; else sleep 5; fi
+  if [ "$trusted" = 0 ]; then sleep 5; continue; fi
+  was=""
+  # shellcheck disable=SC2086  # pidof may name more than one
+  [ "$calm" = 1 ] && { seen $z $pid; was=$SEEN; }
+  sleep 10
+  # zygote and SystemUI are the ones of this pass: another one would find nothing new
+  while [ -n "$was" ]; do
+    # shellcheck disable=SC2086
+    seen $z $pid
+    [ "$SEEN" = "$was" ] || break
+    sleep 10
+  done
 done

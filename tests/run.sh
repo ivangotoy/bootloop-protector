@@ -117,7 +117,8 @@ cat > "$W/bin/touch" <<EOF
 [ -f "\$STUB_R/touch.fail" ] && exit 1
 exec "$REAL_TOUCH" "\$@"
 EOF
-printf '#!/bin/sh\nexit 0\n' > "$W/bin/sleep"
+# sleep returns at once; a test sees each one through $STUB_R/sleep
+printf '#!/bin/sh\n[ -x "$STUB_R/sleep" ] && exec "$STUB_R/sleep" "$@"\nexit 0\n' > "$W/bin/sleep"
 cat > "$W/bin/sync" <<'EOF'
 #!/bin/sh
 # help text from $STUB_R/sync.help when a test sets one; every sync is logged,
@@ -1605,6 +1606,104 @@ check "soft reboot after the boot: logged" has "$DATA/bp.log" "Soft reboot detec
 check "soft reboot loop: failure" has "$DATA/bp.log" "FAILURE: soft reboot loop (4 zygote restarts in 5 min)"
 check "soft reboot loop: module disabled" disabled example_mod
 check "soft reboot loop: reboots" rebooted
+
+# calm_phone NAME - zygote (99999990) and SystemUI (99999980) run and stay as they are, with a stat file each.
+# From the trust point on the sleeps are counted (sleep.n); $R/at, when a row writes one, runs in each of them.
+# looks.N is what the polls had started up to sleep N: pidof, getprop and date calls.
+calm_phone() {
+  setup "$1"
+  add_mod example_mod
+  conf SYSTEMUI_MONITOR 1
+  conf TRUST_MINUTES 1
+  echo 1 > "$R/boot_completed"
+  echo 1 > "$R/zygote.ppid"
+  echo 99999990 > "$R/pid.zygote64"
+  echo 99999980 > "$R/pid.com.android.systemui"
+  mkdir -p "$R/proc/99999990" "$R/proc/99999980"
+  cat > "$R/stat" <<'EOF'
+#!/bin/sh
+# stat PID STATE UTIME START - the name holds ") ", as any process may call itself
+echo "$1 (a) b) $2 1 0 0 0 -1 4194560 9 9 9 9 $3 7 0 0 20 0 99 0 $4 1 1" > "$STUB_R/proc/$1/stat"
+EOF
+  cat > "$R/pidof" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$STUB_R/pidof.calls"
+cat "$STUB_R/pid.$1" 2>/dev/null
+EOF
+  cat > "$R/sleep" <<'EOF'
+#!/bin/sh
+grep -q "Setup trusted" "$STUB_R/data/adb/bootloop-protector/bp.log" || exit 0
+n=$(( $(cat "$STUB_R/sleep.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_R/sleep.n"
+echo "$1" >> "$STUB_R/sleeps"
+echo "$(wc -l < "$STUB_R/pidof.calls") $(cat "$STUB_R/shutdown.n") $(cat "$STUB_R/clock")" > "$STUB_R/looks.$n"
+# both work on: only their times change
+for p in 99999990 99999980; do [ -f "$STUB_R/proc/$p/stat" ] && "$STUB_R/stat" $p S $((n + 5)) 777; done
+[ -f "$STUB_R/at" ] && . "$STUB_R/at"
+# the phone goes down in the end: both are gone
+[ "$n" -ge 40 ] && { rm -rf "$STUB_R/proc" "$STUB_R"/pid.*; echo reboot > "$STUB_R/powerctl"; }
+exit 0
+EOF
+  chmod 755 "$R/stat" "$R/pidof" "$R/sleep"
+  STUB_R=$R "$R/stat" 99999990 S 5 777
+  STUB_R=$R "$R/stat" 99999980 S 5 777
+}
+# nothing_started A B - the polls between sleep A and sleep B started no process
+nothing_started() { [ -s "$R/looks.$1" ] && cmp -s "$R/looks.$1" "$R/looks.$2"; }
+
+calm_phone fork-svc-calm
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone: the polls start no process" nothing_started 3 40
+check "calm phone: still a poll every 10 s" [ "$(sort -u "$R/sleeps")" = 10 ]
+check "calm phone: nothing logged after the trust point" sh -c 'tail -n 1 "$1" | grep -q "Setup trusted"' sh "$DATA/bp.log"
+check "calm phone: the shutdown ends the watch" [ "$(cat "$R/sleep.n")" = 40 ]
+
+calm_phone fork-svc-calm-sysui-restart
+cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999980"; echo 99999981 > "$STUB_R/pid.com.android.systemui"; }
+[ "$n" = 21 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.21"
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone, SystemUI restarts: no process before it" nothing_started 3 20
+check "calm phone, SystemUI restarts: seen at the next poll" has "$R/log.21" "SystemUI restarted (1 in the last 60s): 99999980 -> 99999981"
+
+calm_phone fork-svc-calm-soft-reboot
+cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && { rm -r "$STUB_R/proc/99999990"; echo 99999991 > "$STUB_R/pid.zygote64"; }
+[ "$n" = 21 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.21"
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone, zygote restarts: seen at the next poll" has "$R/log.21" "Soft reboot detected (1 in the last 5 min)"
+
+calm_phone fork-svc-calm-zygote-away
+cat > "$R/at" <<'EOF'
+[ "$n" = 20 ] && rm -r "$STUB_R/proc/99999990" "$STUB_R/pid.zygote64"
+[ "$n" = 25 ] && echo 99999991 > "$STUB_R/pid.zygote64"
+[ "$n" = 26 ] && cp "$STUB_R/data/adb/bootloop-protector/bp.log" "$STUB_R/log.26"
+EOF
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone, zygote away for some polls: seen when it is back" has "$R/log.26" "Soft reboot detected (1 in the last 5 min)"
+
+calm_phone fork-svc-calm-sysui-down
+echo '[ "$n" = 20 ] && rm -r "$STUB_R/proc/99999980" "$STUB_R/pid.com.android.systemui"' > "$R/at"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone, SystemUI goes down: fails after 30 s" has "$DATA/bp.log" "FAILURE: SystemUI not running for 30s"
+check "calm phone, SystemUI goes down: module disabled" disabled example_mod
+
+# the same pid with another start time is another process; a zombie is one that ended
+for how in "S 30 888" "Z 30 777"; do
+  calm_phone "fork-svc-calm-pid-${how%% *}"
+  echo "[ \"\$n\" = 20 ] && \"\$STUB_R/stat\" 99999980 $how" > "$R/at"
+  STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+  check "calm phone, stat of SystemUI turns to $how: no process before it" nothing_started 3 20
+  check "calm phone, stat of SystemUI turns to $how: a full look at the next poll" not nothing_started 20 21
+done
+
+calm_phone fork-svc-calm-no-monitor
+conf SYSTEMUI_MONITOR 0
+echo '[ "$n" = 20 ] && rm -r "$STUB_R/proc/99999980" "$STUB_R/pid.com.android.systemui"' > "$R/at"
+STUB_TICK=10 STUB_SHUTDOWN_AFTER=200 run service.sh
+check "calm phone, SystemUI not watched: the polls start no process" nothing_started 3 40
 
 setup fork-svc-soft-reboot-once
 add_mod example_mod
