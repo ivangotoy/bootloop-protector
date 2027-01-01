@@ -1,13 +1,18 @@
-## v1.7
+## v1.8
 
-- Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
+- Far less work in the background: after the boot the module remembers the zygote and SystemUI processes and only looks whether those two still run; before, it searched through every process of the phone each time. Measured on a Poco F6 Pro with the screen off: 2.08 % -> 0.06 % of one CPU core
+- What counts as a boot problem, how often the module looks (every 5 seconds, every 10 once the setup is trusted) and what a rescue does are the same
 
 ### Fork changes after v1.7-ci26
 
-- Battery: after the trust point the watch for soft reboots and SystemUI crashes started about 8 processes
-  every 10 s for as long as the phone was awake. It still looks every 10 s, but first reads with the shell
-  alone whether zygote and SystemUI are the same running processes, and does the full check only when one
-  of them ended or changed
+- The lighter background watch of v1.8 also works while a second user of the phone is active: each user has
+  a SystemUI process of its own, and upstream then does the full check every time
+- Releases (fork build): the command that ends what the build left running was refused by the kill of the
+  build image and the error was hidden; it works now, and a kill that fails stops the release
+
+## v1.7
+
+- Help, README and WebUI: from SukiSU-Nova 35189 on, Volume Up × 3 on the first boot logo (before the boot animation) reboots into fastbootd; press it during the boot animation for a rescue
 
 ### Fork changes after v1.7-ci25
 

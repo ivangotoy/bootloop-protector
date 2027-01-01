@@ -202,31 +202,58 @@ refresh_desc
 
 # ---------- 3 + 4. trust the setup, watch soft reboots and SystemUI ----------
 
+# proc_start PID - PS = when this process started (field 22 of its stat), without running any
+# program; fails when it is gone or a zombie, or when PID is not one single pid
+proc_start() {
+  PS=""
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  read -r _ps 2>/dev/null < "${BP_ROOT:-}/proc/$1/stat" || return 1
+  _ps=${_ps##*) }
+  case "$_ps" in [ZX]*) return 1 ;; esac
+  # shellcheck disable=SC2086 # split into fields; the first one is field 3 (state)
+  set -- $_ps
+  PS=${20}
+  [ -n "$PS" ]
+}
+
+# ui_start - US = the start time of each SystemUI process in pid_last (every user of the phone that
+# is switched to has one of its own); fails when one of them is gone
+ui_start() {
+  US=""
+  for _p in $pid_last; do
+    proc_start "$_p" || { US=""; return 1; }
+    US="$US$PS "
+  done
+  [ -n "$US" ]
+}
+
+# steady - the zygote and the SystemUI of the last full check still run. Pid and start time
+# together name one process, so a pid that Android gave to another program does not match.
+steady() {
+  proc_start "$zlast" && [ "$PS" = "$zstart" ] || return 1
+  [ "$monitor" != 1 ] || { ui_start && [ "$US" = "$ustart" ]; }
+}
+
 good_at=$(now)
 trusted=0
+zstart=""
+ustart=""
 pid_last=$(pidof "$SYSTEMUI")
 down_since=0
 down_logged=0
 restarts=""
 softs=""
 
-# seen PID... - sets SEEN to the parent and start time of each process, to nothing when one of
-# them has ended. Reads with the shell alone: it starts no process, as it runs all day.
-seen() {
-  SEEN=""
-  _ids=""
-  for _p in "$@"; do
-    { IFS= read -r _st < "${BP_ROOT:-}/proc/$_p/stat"; } 2>/dev/null || return 0
-    # after the last ")", as the name may hold spaces: state, parent, ... start time
-    # shellcheck disable=SC2086
-    set -- ${_st##*") "}
-    case "$1" in Z|X) return 0 ;; esac
-    _ids="$_ids$2 ${20} "
-  done
-  SEEN=$_ids
-}
-
 while :; do
+  # Nothing restarted: done. pidof looks through every process of the phone, so the full check
+  # below only runs when one of the two is gone, or when the setup is due to be trusted.
+  if steady && { [ "$trusted" = 1 ] || [ $(( $(now) - good_at )) -lt $((trust_min * 60)) ]; }; then
+    down_since=0
+    down_logged=0
+    if [ "$trusted" = 1 ]; then sleep 10; else sleep 5; fi
+    continue
+  fi
+
   shutting_down && exit 0
   t=$(now)
 
@@ -261,14 +288,10 @@ while :; do
     # SystemUI comes back on its own after a soft reboot - give it time
     state_set sysui-ignore $((t + 90))
   fi
-  calm=0
-  [ -n "$z" ] && [ "$z" = "$zlast" ] && calm=1
   [ -n "$z" ] && zlast=$z
 
-  pid=""
   if [ "$monitor" = 1 ]; then
     pid=$(pidof "$SYSTEMUI")
-    [ -n "$pid" ] && [ "$pid" = "$pid_last" ] || calm=0
     if [ "$t" -lt "$(state_num sysui-ignore 0)" ]; then
       # Soft reboot or a restart asked from the WebUI
       pid_last=$pid
@@ -319,16 +342,7 @@ while :; do
     fi
   fi
 
-  if [ "$trusted" = 0 ]; then sleep 5; continue; fi
-  was=""
-  # shellcheck disable=SC2086  # pidof may name more than one
-  [ "$calm" = 1 ] && { seen $z $pid; was=$SEEN; }
-  sleep 10
-  # zygote and SystemUI are the ones of this pass: another one would find nothing new
-  while [ -n "$was" ]; do
-    # shellcheck disable=SC2086
-    seen $z $pid
-    [ "$SEEN" = "$was" ] || break
-    sleep 10
-  done
+  proc_start "$zlast"; zstart=$PS
+  ui_start; ustart=$US
+  if [ "$trusted" = 1 ]; then sleep 10; else sleep 5; fi
 done
